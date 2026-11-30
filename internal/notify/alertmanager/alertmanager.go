@@ -11,6 +11,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -35,19 +36,20 @@ var _ notify.Notifier = (*Notifier)(nil)
 
 // Notifier posts findings to one or more Alertmanager instances.
 type Notifier struct {
-	endpoints []string // full POST URLs
-	display   []string // redacted URLs, safe to log
-	resend    time.Duration
-	timeout   time.Duration
-	user      string
-	pass      string
-	baseURL   string
-	client    *http.Client
-	now       func() time.Time
-	attempts  int
-	backoff   time.Duration
-	log       *slog.Logger
-	floor     model.Severity // notify.alertmanager.min_severity
+	endpoints     []string // full POST URLs
+	display       []string // redacted URLs, safe to log
+	resend        time.Duration
+	timeout       time.Duration
+	user          string
+	pass          string
+	baseURL       string
+	client        *http.Client
+	now           func() time.Time
+	attempts      int
+	backoff       time.Duration
+	log           *slog.Logger
+	floor         model.Severity // notify.alertmanager.min_severity
+	excludeChecks []string
 }
 
 // Option customises a Notifier.
@@ -87,6 +89,7 @@ func New(cfg config.AlertmanagerConfig, getenv func(string) string, log *slog.Lo
 		resend: cfg.Resend, timeout: cfg.Timeout, user: cfg.Username,
 		client: &http.Client{}, now: time.Now,
 		attempts: defaultAttempts, backoff: defaultBackoff, log: log,
+		excludeChecks: slices.Clone(cfg.ExcludeChecks),
 	}
 	if n.resend <= 0 {
 		n.resend = defaultResend
@@ -137,10 +140,10 @@ func (n *Notifier) Name() string { return "alertmanager" }
 // Notify re-asserts every open finding and reports the resolved ones. It is
 // idempotent: each call is a full re-assert. Findings not in StatusOpen are
 // never sent as open, and findings below the severity floor are not sent at
-// all (see aboveFloor). It succeeds if every batch was accepted by at least
+// all (see filterFindings). It succeeds if every batch was accepted by at least
 // one Alertmanager.
 func (n *Notifier) Notify(ctx context.Context, open []model.Finding, resolved []model.Finding) error {
-	alerts := buildPayload(n.aboveFloor(open), n.aboveFloor(resolved), n.now(), n.resend, n.baseURL)
+	alerts := buildPayload(n.filterFindings(open), n.filterFindings(resolved), n.now(), n.resend, n.baseURL)
 	var errs []error
 	for start := 0; start < len(alerts); start += batchSize {
 		end := min(start+batchSize, len(alerts))
@@ -154,22 +157,19 @@ func (n *Notifier) Notify(ctx context.Context, open []model.Finding, resolved []
 	return errors.Join(errs...)
 }
 
-// aboveFloor drops findings below notify.alertmanager.min_severity. The same
-// rule applies to resolution notices, by the finding's current severity:
-// severity is an alert label, so a notice only ever closes the alert series
-// asserted with that same severity, which was sent exactly when that severity
-// was at or above the floor. A notice for a finding that was never sent is
-// therefore never sent either, and one for a finding at or above the floor
-// always is. An open finding whose severity drops below the floor stops being
-// re-asserted and Alertmanager expires it at endsAt. The default floor (info)
-// filters nothing, not even unknown severities.
-func (n *Notifier) aboveFloor(fs []model.Finding) []model.Finding {
-	if n.floor.Rank() <= model.SeverityInfo.Rank() {
+// filterFindings applies notification policy to open and resolved findings alike.
+// Excluded findings remain stored; existing alerts expire at their endsAt once
+// they are no longer re-asserted. Defaults preserve delivery of all findings.
+func (n *Notifier) filterFindings(fs []model.Finding) []model.Finding {
+	if len(n.excludeChecks) == 0 && n.floor.Rank() <= model.SeverityInfo.Rank() {
 		return fs
 	}
 	out := fs[:0:0]
 	for _, f := range fs {
-		if f.Severity.AtLeast(n.floor) {
+		if slices.Contains(n.excludeChecks, f.Check) {
+			continue
+		}
+		if n.floor.Rank() <= model.SeverityInfo.Rank() || f.Severity.AtLeast(n.floor) {
 			out = append(out, f)
 		}
 	}
