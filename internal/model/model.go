@@ -103,8 +103,11 @@ const (
 // SourceFact is the most recent metadata one inventory source reported.
 // A missing entry means that source's metadata is unknown, not empty.
 type SourceFact struct {
-	Zone  string         `json:"zone,omitempty"`
-	Attrs map[string]any `json:"attrs,omitempty"`
+	// Features identifies native discovery partitions that contributed this fact.
+	// It is provenance, not canonical scanner attributes or network authority.
+	Features []string       `json:"features,omitempty"`
+	Zone     string         `json:"zone,omitempty"`
+	Attrs    map[string]any `json:"attrs,omitempty"`
 }
 
 // Asset is a node in the inventory graph. Source, Zone and Attrs project the
@@ -126,11 +129,13 @@ type Asset struct {
 
 // AssetInput is what sources and checks hand to the inventory.
 type AssetInput struct {
-	Kind   AssetKind      `json:"kind"`
-	Key    string         `json:"key"`
-	Source string         `json:"source"`
-	Zone   string         `json:"zone,omitempty"`
-	Attrs  map[string]any `json:"attrs,omitempty"`
+	// DiscoveryFeatures is accepted only from trusted native sources.
+	DiscoveryFeatures []string       `json:"-"`
+	Kind              AssetKind      `json:"kind"`
+	Key               string         `json:"key"`
+	Source            string         `json:"source"`
+	Zone              string         `json:"zone,omitempty"`
+	Attrs             map[string]any `json:"attrs,omitempty"`
 }
 
 // RelationInput links two assets by (kind, key).

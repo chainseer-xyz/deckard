@@ -32,8 +32,16 @@ type InventoryDiff struct {
 	Ignored int
 }
 
-// SnapshotOptions limits relationship replacement within a complete snapshot.
+// SnapshotOptions limits native snapshot retirement and relationship replacement.
 type SnapshotOptions struct {
+	// AdditiveOnly disables all retirement while preserving feature guards.
+	AdditiveOnly bool
+	// PreserveAssets keeps the exact previous source fact for unreadable features,
+	// including present assets shared with a fully read feature. Runs under the
+	// inventory identity lock and must fail closed for unknown provenance.
+	PreserveAssets func(model.Asset) bool
+	// PreserveRelations retains registrations belonging to unreadable features.
+	PreserveRelations func(model.Asset, model.Asset, model.RelationType) bool
 	// PreserveImageWorkloads retains runs edges for exact present workload keys
 	// with unknown runtime image identities. It grants no ownership or new edges.
 	PreserveImageWorkloads []string
