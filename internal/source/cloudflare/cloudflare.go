@@ -141,6 +141,7 @@ func (l lbResp) poolIDs() []string {
 }
 
 type poolResp struct {
+	account string
 	ID      string `json:"id"`
 	Name    string `json:"name"`
 	Enabled bool   `json:"enabled"`
@@ -185,11 +186,16 @@ func (s *Source) Discover(ctx context.Context) (*source.Discovery, error) {
 	if err != nil {
 		return nil, err
 	}
+	b.accountByZone = map[string]string{}
 	accounts := map[string]bool{}
 	if s.accountID != "" {
 		accounts[s.accountID] = true
 	}
 	for _, z := range zones {
+		b.accountByZone[z.ID] = z.Account.ID
+		if b.accountByZone[z.ID] == "" {
+			b.accountByZone[z.ID] = s.accountID
+		}
 		if z.Account.ID != "" && s.accountID == "" {
 			accounts[z.Account.ID] = true
 		}
@@ -203,7 +209,7 @@ func (s *Source) Discover(ctx context.Context) (*source.Discovery, error) {
 	// Pools first so zone-level load balancers can resolve them.
 	pools := map[string]poolResp{}
 	for _, acct := range accountIDs {
-		ps, ok, err := optional(s, ctx, b, "load balancer pools", func() ([]poolResp, error) {
+		ps, ok, err := optional(s, ctx, b, "load balancer pools", acct, func() ([]poolResp, error) {
 			return listAll[poolResp](ctx, s.c, "/accounts/"+acct+"/load_balancers/pools", nil, perPage)
 		})
 		if err != nil {
@@ -211,10 +217,11 @@ func (s *Source) Discover(ctx context.Context) (*source.Discovery, error) {
 		}
 		if ok {
 			for _, p := range ps {
+				p.account = acct
 				pools[p.ID] = p
 			}
 		}
-		ts, ok, err := optional(s, ctx, b, "tunnels", func() ([]tunnelResp, error) {
+		ts, ok, err := optional(s, ctx, b, "tunnels", acct, func() ([]tunnelResp, error) {
 			return listAll[tunnelResp](ctx, s.c, "/accounts/"+acct+"/cfd_tunnel", url.Values{"is_deleted": {"false"}}, perPage)
 		})
 		if err != nil {
@@ -246,12 +253,12 @@ func (s *Source) Discover(ctx context.Context) (*source.Discovery, error) {
 		if err != nil {
 			return nil, err
 		}
-		b.feature = "dns"
+		b.feature = "dns|" + z.ID
 		for _, r := range recs {
 			s.addRecord(b, zname, r)
 		}
 
-		lbs, ok, err := optional(s, ctx, b, "load balancers", func() ([]lbResp, error) {
+		lbs, ok, err := optional(s, ctx, b, "load balancers", z.ID, func() ([]lbResp, error) {
 			return listAll[lbResp](ctx, s.c, "/zones/"+z.ID+"/load_balancers", nil, perPage)
 		})
 		if err != nil {
@@ -276,7 +283,7 @@ func (s *Source) Discover(ctx context.Context) (*source.Discovery, error) {
 			}
 		}
 
-		apps, ok, err := optional(s, ctx, b, "spectrum apps", func() ([]spectrumResp, error) {
+		apps, ok, err := optional(s, ctx, b, "spectrum apps", z.ID, func() ([]spectrumResp, error) {
 			return listAll[spectrumResp](ctx, s.c, "/zones/"+z.ID+"/spectrum/apps", nil, perPage)
 		})
 		if err != nil {
@@ -308,8 +315,8 @@ func (s *Source) Discover(ctx context.Context) (*source.Discovery, error) {
 
 // optional runs fn and converts "not available to this token/plan" API errors
 // into a skipped feature. Any other error is returned.
-func optional[T any](s *Source, ctx context.Context, b *builder, feature string, fn func() ([]T, error)) ([]T, bool, error) {
-	b.feature = feature
+func optional[T any](s *Source, ctx context.Context, b *builder, feature, partition string, fn func() ([]T, error)) ([]T, bool, error) {
+	b.feature = feature + "|" + partition
 	v, err := fn()
 	if err == nil {
 		return v, true, nil
@@ -321,7 +328,7 @@ func optional[T any](s *Source, ctx context.Context, b *builder, feature string,
 		// assets it produces: partial. 404 / "not enabled" means the zone or plan
 		// does not have the feature: nothing to miss.
 		if ae.Status == http.StatusForbidden {
-			b.skip(feature, fmt.Sprintf("cloudflare %s skipped (HTTP 403, token lacks permission)", feature))
+			b.skip(b.feature, fmt.Sprintf("cloudflare %s skipped (HTTP 403, token lacks permission)", feature))
 		}
 		return nil, false, nil
 	}
@@ -418,7 +425,7 @@ func (s *Source) originAsset(b *builder, addr string) (model.AssetKind, string, 
 
 func (s *Source) addPoolOrigins(b *builder, p poolResp, lbHost string) {
 	previous := b.feature
-	b.feature = "load balancer pools"
+	b.feature = "load balancer pools|" + p.account
 	defer func() { b.feature = previous }()
 	for _, o := range p.Origins {
 		kind, key, ok := s.originAsset(b, o.Address)

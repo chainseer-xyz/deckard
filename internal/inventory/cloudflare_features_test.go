@@ -29,6 +29,7 @@ func TestCloudflareFeatureCompleteness(t *testing.T) {
 	hardFail := false
 	lbDenied := false
 	sharedPresent := false
+	secondMoved := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := strings.TrimPrefix(r.URL.Path, "/client/v4")
 		w.Header().Set("Content-Type", "application/json")
@@ -41,7 +42,7 @@ func TestCloudflareFeatureCompleteness(t *testing.T) {
 		var result any = []any{}
 		switch path {
 		case "/zones":
-			result = []map[string]any{{"id": "z1", "name": "example.test", "status": "active", "account": map[string]any{"id": "a1"}}}
+			result = []map[string]any{{"id": "z1", "name": "example.test", "status": "active", "account": map[string]any{"id": "a1"}}, {"id": "z2", "name": "other.test", "status": "active", "account": map[string]any{"id": "a2"}}}
 		case "/accounts/a1/load_balancers/pools":
 			if hardFail {
 				fail(503)
@@ -52,7 +53,19 @@ func TestCloudflareFeatureCompleteness(t *testing.T) {
 				return
 			}
 			result = []map[string]any{{"id": "p1", "name": "pool", "enabled": true, "origins": []map[string]any{{"name": "exclusive", "address": "pool-only.example.test"}, {"name": "shared", "address": "shared.example.test"}}}}
-		case "/accounts/a1/cfd_tunnel":
+		case "/accounts/a2/load_balancers/pools":
+			name := "pool-b"
+			if secondMoved {
+				name = "pool-b-new"
+			}
+			result = []map[string]any{{"id": "p2", "name": name, "enabled": true, "origins": []map[string]any{{"name": "shared", "address": "shared.example.test"}}}, {"id": "p3", "name": "pool-c", "enabled": true, "origins": []map[string]any{{"name": "other", "address": "other.other.test"}}}}
+		case "/zones/z2/load_balancers":
+			pool := "p2"
+			if secondMoved {
+				pool = "p3"
+			}
+			result = []map[string]any{{"id": "lb2", "name": "lb.other.test", "default_pools": []string{pool}}}
+		case "/accounts/a1/cfd_tunnel", "/accounts/a2/cfd_tunnel", "/zones/z2/dns_records", "/zones/z2/spectrum/apps":
 		case "/zones/z1/dns_records":
 			target := "shared.example.test"
 			if deleted {
@@ -95,7 +108,7 @@ func TestCloudflareFeatureCompleteness(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := range first.Assets {
-		first.Assets[i].DiscoveryFeatures = nil
+		first.Assets[i].DiscoveryFacts = nil
 	}
 	if _, err := svc.Sync(ctx, &fakeSrc{name: "cf", typ: "cloudflare", d: first}); err != nil {
 		t.Fatal(err)
@@ -171,8 +184,15 @@ func TestCloudflareFeatureCompleteness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !updatedShared.LastSeen.Equal(shared.LastSeen) || updatedShared.SourceFacts["cf"].Attrs["pools"] == nil {
-		t.Fatal("present DNS observation erased unreadable shared-pool fact")
+	if updatedShared.SourceFacts["cf"].Attrs["pools"] == nil {
+		t.Fatal("present DNS observation erased unreadable pool contribution")
+	}
+	content, _ := updatedShared.Attrs["content"].([]any)
+	if len(content) != 1 || content[0] != "192.0.2.9" || !updatedShared.LastSeen.After(shared.LastSeen) {
+		t.Fatalf("covered shared DNS contribution stayed stale: %+v", updatedShared.Attrs)
+	}
+	if len(shared.Attrs) != 3 || shared.Attrs["record_types"] != nil || shared.Zone != "" {
+		t.Fatalf("deleted DNS contribution survived on shared pool origin: %+v zone=%s", shared.Attrs, shared.Zone)
 	}
 	sw, err := st.GetAssetByKey(ctx, model.KindHostname, "switch.example.test")
 	if err != nil {
@@ -206,6 +226,40 @@ func TestCloudflareFeatureCompleteness(t *testing.T) {
 	}
 	if !originKept {
 		t.Fatal("unreadable LB relation was removed")
+	}
+	// Once typed per-endpoint facts exist, a failure in account a1 cannot
+	// freeze a fully read a2 pool fact or its unrelated LB relationship.
+	lbDenied = false
+	if _, err := svc.Sync(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+	denied = true
+	secondMoved = true
+	if _, err := svc.Sync(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+	freshShared, err := st.GetAsset(ctx, shared.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pools, _ := freshShared.Attrs["pools"].([]any)
+	hasA, hasNewB, hasOldB := false, false, false
+	for _, name := range pools {
+		hasA = hasA || name == "pool"
+		hasNewB = hasNewB || name == "pool-b-new"
+		hasOldB = hasOldB || name == "pool-b"
+	}
+	if !hasA || !hasNewB || hasOldB {
+		t.Fatalf("account-scoped facts not independently reconciled: %v", pools)
+	}
+	edges, err = st.Edges(ctx, shared.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range edges {
+		if e.Outbound && e.Type == model.RelOriginOf && e.Other.Key == "lb.other.test" {
+			t.Fatal("denied a1 preserved stale a2 LB relationship")
+		}
 	}
 	// A real failure still aborts the entire snapshot without retiring assets.
 	hardFail = true

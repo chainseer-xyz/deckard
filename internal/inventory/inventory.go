@@ -152,7 +152,7 @@ func (s *Service) SyncWithOptions(ctx context.Context, src source.Source, opts S
 	if err != nil {
 		return fail(fmt.Errorf("discover %s: %w", name, err))
 	}
-	scopedPartial := d.Partial && d.PreserveAssets != nil && d.PreserveRelations != nil
+	scopedPartial := d.Partial && d.PreserveAssets != nil && d.PreserveRelations != nil && d.ReconcileFeatures != nil
 	if opts.AcceptShrink && d.Partial && !scopedPartial {
 		return fail(fmt.Errorf("accept shrink %s: discovery is partial; no assets changed", name))
 	}
@@ -197,7 +197,7 @@ func (s *Service) SyncWithOptions(ctx context.Context, src source.Source, opts S
 	ups := s.upserts(name, d.Assets)
 	var diff store.InventoryDiff
 	if removals || scopedPartial {
-		diff, err = s.st.ApplySnapshot(ctx, name, ups, d.Relations, s.now(), store.SnapshotOptions{AdditiveOnly: !removals, PreserveImageWorkloads: d.PreserveImageWorkloads, PreserveAssets: d.PreserveAssets, PreserveRelations: d.PreserveRelations})
+		diff, err = s.st.ApplySnapshot(ctx, name, ups, d.Relations, s.now(), store.SnapshotOptions{ReconcileFeatures: d.ReconcileFeatures, AdditiveOnly: !removals, PreserveImageWorkloads: d.PreserveImageWorkloads, PreserveAssets: d.PreserveAssets, PreserveRelations: d.PreserveRelations})
 	} else {
 		diff, err = s.st.UpsertSnapshot(ctx, name, ups, d.Relations, s.now())
 	}

@@ -8,8 +8,9 @@ import (
 )
 
 type assetID struct {
-	kind model.AssetKind
-	key  string
+	kind    model.AssetKind
+	key     string
+	feature string
 }
 
 // builder accumulates and de-duplicates assets and relations so the same
@@ -21,9 +22,10 @@ type builder struct {
 	rels   map[model.RelationInput]bool
 	rorder []model.RelationInput
 
-	partial     []string
-	feature     string
-	unavailable map[string]bool
+	partial       []string
+	feature       string
+	unavailable   map[string]bool
+	accountByZone map[string]string
 }
 
 // skip records a feature that could not be read, making the discovery partial.
@@ -41,24 +43,12 @@ func newBuilder(src string) *builder {
 
 // asset returns the (created on first use) asset; a non-empty zone is kept.
 func (b *builder) asset(kind model.AssetKind, key, zone string) *model.AssetInput {
-	id := assetID{kind, key}
+	id := assetID{kind, key, b.feature}
 	a, ok := b.assets[id]
 	if !ok {
 		a = &model.AssetInput{Kind: kind, Key: key, Source: b.src, Attrs: map[string]any{}}
 		b.assets[id] = a
 		b.order = append(b.order, id)
-	}
-	if b.feature != "" {
-		found := false
-		for _, f := range a.DiscoveryFeatures {
-			if f == b.feature {
-				found = true
-			}
-		}
-		if !found {
-			a.DiscoveryFeatures = append(a.DiscoveryFeatures, b.feature)
-			sort.Strings(a.DiscoveryFeatures)
-		}
 	}
 	if a.Zone == "" && zone != "" {
 		a.Zone = zone
@@ -87,18 +77,38 @@ func (b *builder) rel(fk model.AssetKind, fkey string, tk model.AssetKind, tkey 
 
 func (b *builder) discovery() *source.Discovery {
 	d := &source.Discovery{}
+	combined := map[assetID]*model.AssetInput{}
 	for _, id := range b.order {
 		a := b.assets[id]
-		if len(a.Attrs) == 0 {
-			a.Attrs = nil
+		key := assetID{kind: id.kind, key: id.key}
+		out := combined[key]
+		if out == nil {
+			out = &model.AssetInput{Kind: a.Kind, Key: a.Key, Source: b.src, DiscoveryFacts: map[string]model.FeatureFact{}}
+			combined[key] = out
 		}
-		d.Assets = append(d.Assets, *a)
+		feature := id.feature
+		if feature == "" {
+			feature = "legacy-unknown"
+		}
+		out.DiscoveryFacts[feature] = model.FeatureFact{Zone: a.Zone, Attrs: a.Attrs}
+	}
+	seen := map[assetID]bool{}
+	for _, id := range b.order {
+		key := assetID{kind: id.kind, key: id.key}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out := combined[key]
+		out.Zone, out.Attrs = mergeFeatureFacts(out.Kind, out.DiscoveryFacts)
+		d.Assets = append(d.Assets, *out)
 	}
 	d.Relations = append(d.Relations, b.rorder...)
 	d.Partial, d.PartialReasons = len(b.partial) > 0, b.partial
 	if d.Partial {
 		d.PreserveAssets = b.preserveAsset
 		d.PreserveRelations = b.preserveRelation
+		d.ReconcileFeatures = b.reconcileAsset
 	}
 	return d
 }

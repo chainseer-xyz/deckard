@@ -18,7 +18,9 @@ var ErrNotFound = errors.New("not found")
 // AssetUpsert is an asset plus the scope class computed by scope.Guard.
 type AssetUpsert struct {
 	model.AssetInput
-	Scope model.ScopeClass
+	Scope            model.ScopeClass
+	PreserveLastSeen bool // retained-only feature facts were not freshly observed
+	PreserveFindings bool // incomplete contributions cannot resolve by scope alone
 }
 
 // InventoryDiff reports what an inventory write changed.
@@ -36,9 +38,9 @@ type InventoryDiff struct {
 type SnapshotOptions struct {
 	// AdditiveOnly disables all retirement while preserving feature guards.
 	AdditiveOnly bool
-	// PreserveAssets keeps the exact previous source fact for unreadable features,
-	// including present assets shared with a fully read feature. Runs under the
-	// inventory identity lock and must fail closed for unknown provenance.
+	// ReconcileFeatures replaces covered contributions; its bool allows retractions.
+	ReconcileFeatures func(model.Asset, *model.AssetInput, bool) (model.AssetInput, bool)
+	// PreserveAssets identifies unreadable contributions for retirement/shrink guards.
 	PreserveAssets func(model.Asset) bool
 	// PreserveRelations retains registrations belonging to unreadable features.
 	PreserveRelations func(model.Asset, model.Asset, model.RelationType) bool
