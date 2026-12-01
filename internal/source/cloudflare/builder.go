@@ -21,11 +21,19 @@ type builder struct {
 	rels   map[model.RelationInput]bool
 	rorder []model.RelationInput
 
-	partial []string
+	partial     []string
+	feature     string
+	unavailable map[string]bool
 }
 
 // skip records a feature that could not be read, making the discovery partial.
-func (b *builder) skip(reason string) { b.partial = append(b.partial, reason) }
+func (b *builder) skip(feature, reason string) {
+	b.partial = append(b.partial, reason)
+	if b.unavailable == nil {
+		b.unavailable = map[string]bool{}
+	}
+	b.unavailable[feature] = true
+}
 
 func newBuilder(src string) *builder {
 	return &builder{src: src, assets: map[assetID]*model.AssetInput{}, rels: map[model.RelationInput]bool{}}
@@ -39,6 +47,18 @@ func (b *builder) asset(kind model.AssetKind, key, zone string) *model.AssetInpu
 		a = &model.AssetInput{Kind: kind, Key: key, Source: b.src, Attrs: map[string]any{}}
 		b.assets[id] = a
 		b.order = append(b.order, id)
+	}
+	if b.feature != "" {
+		found := false
+		for _, f := range a.DiscoveryFeatures {
+			if f == b.feature {
+				found = true
+			}
+		}
+		if !found {
+			a.DiscoveryFeatures = append(a.DiscoveryFeatures, b.feature)
+			sort.Strings(a.DiscoveryFeatures)
+		}
 	}
 	if a.Zone == "" && zone != "" {
 		a.Zone = zone
@@ -76,6 +96,10 @@ func (b *builder) discovery() *source.Discovery {
 	}
 	d.Relations = append(d.Relations, b.rorder...)
 	d.Partial, d.PartialReasons = len(b.partial) > 0, b.partial
+	if d.Partial {
+		d.PreserveAssets = b.preserveAsset
+		d.PreserveRelations = b.preserveRelation
+	}
 	return d
 }
 

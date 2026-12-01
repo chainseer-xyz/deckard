@@ -238,6 +238,7 @@ func (s *Source) Discover(ctx context.Context) (*source.Discovery, error) {
 			continue
 		}
 		outZones = append(outZones, source.Zone{Name: zname, Source: s.name})
+		b.feature = "zones"
 		za := b.asset(model.KindZone, zname, zname)
 		za.Attrs["zone_id"], za.Attrs["status"], za.Attrs["account_id"] = z.ID, z.Status, z.Account.ID
 
@@ -245,6 +246,7 @@ func (s *Source) Discover(ctx context.Context) (*source.Discovery, error) {
 		if err != nil {
 			return nil, err
 		}
+		b.feature = "dns"
 		for _, r := range recs {
 			s.addRecord(b, zname, r)
 		}
@@ -307,6 +309,7 @@ func (s *Source) Discover(ctx context.Context) (*source.Discovery, error) {
 // optional runs fn and converts "not available to this token/plan" API errors
 // into a skipped feature. Any other error is returned.
 func optional[T any](s *Source, ctx context.Context, b *builder, feature string, fn func() ([]T, error)) ([]T, bool, error) {
+	b.feature = feature
 	v, err := fn()
 	if err == nil {
 		return v, true, nil
@@ -318,7 +321,7 @@ func optional[T any](s *Source, ctx context.Context, b *builder, feature string,
 		// assets it produces: partial. 404 / "not enabled" means the zone or plan
 		// does not have the feature: nothing to miss.
 		if ae.Status == http.StatusForbidden {
-			b.skip(fmt.Sprintf("cloudflare %s skipped (HTTP 403, token lacks permission)", feature))
+			b.skip(feature, fmt.Sprintf("cloudflare %s skipped (HTTP 403, token lacks permission)", feature))
 		}
 		return nil, false, nil
 	}
@@ -414,6 +417,9 @@ func (s *Source) originAsset(b *builder, addr string) (model.AssetKind, string, 
 }
 
 func (s *Source) addPoolOrigins(b *builder, p poolResp, lbHost string) {
+	previous := b.feature
+	b.feature = "load balancer pools"
+	defer func() { b.feature = previous }()
 	for _, o := range p.Origins {
 		kind, key, ok := s.originAsset(b, o.Address)
 		if !ok {
