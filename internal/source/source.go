@@ -35,8 +35,10 @@ type Discovery struct {
 	Partial bool
 	// Native feature-aware sources can protect only unreadable partitions.
 	// Both guards are required; remote/ordinary partial reports remain additive.
-	PreserveAssets    func(model.Asset) bool                                  `json:"-"`
-	PreserveRelations func(model.Asset, model.Asset, model.RelationType) bool `json:"-"`
+	// ReconcileFeatures replaces covered contributions and retains only unreadable ones.
+	ReconcileFeatures func(model.Asset, *model.AssetInput, bool) (model.AssetInput, bool) `json:"-"`
+	PreserveAssets    func(model.Asset) bool                                              `json:"-"`
+	PreserveRelations func(model.Asset, model.Asset, model.RelationType) bool             `json:"-"`
 	// PartialReasons says which features were skipped and why; shown as the
 	// sync warning.
 	PartialReasons []string

@@ -614,9 +614,10 @@ read DNS zones/records reconcile deletions normally. Missing mandatory DNS/zone
 reads or real API failures still leave inventory untouched. Ordinary partial
 reports from other sources retain their existing additive-only behavior.
 
-Native source facts record contributing feature names separately from canonical
-scanner attributes. A shared hostname/IP contributed by an unreadable feature
-keeps its previous complete fact. Existing legacy facts are classified from
+Native source facts retain independent feature contributions, partitioned by
+account or zone, separately from canonical scanner attributes. Shared assets
+replace fully read contributions while retaining only unreadable contributions.
+Existing legacy facts are classified from
 known native producer markers; ambiguous provenance remains protected. This
 works without first granting access to every optional feature. DNS CNAME
 targets (including Access/WARP names) reconcile with DNS, not load-balancer pools.
