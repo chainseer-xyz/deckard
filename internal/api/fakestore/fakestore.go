@@ -388,7 +388,7 @@ func (s *Store) ListOpenFindingsPage(_ context.Context, minSeverity model.Severi
 	var out []model.Finding
 	for _, f := range s.Findings {
 		a := s.Assets[f.AssetID]
-		if f.ID <= afterID || f.Status != model.StatusOpen || !f.Severity.AtLeast(minSeverity) || !findingAssetVisible(a, f) {
+		if f.ID <= afterID || f.Status != model.StatusOpen || minSeverity != model.SeverityInfo && !f.Severity.AtLeast(minSeverity) || !findingAssetVisible(a, f) {
 			continue
 		}
 		out = append(out, f)

@@ -58,14 +58,21 @@ func (s *pageObservedStore) delivered(n int) {
 }
 
 type boundedPageNotifier struct {
-	store   *pageObservedStore
-	total   int
-	maxOpen int
+	store    *pageObservedStore
+	floor    model.Severity
+	total    int
+	resolved int
+	maxOpen  int
 }
 
-func (n *boundedPageNotifier) Name() string                  { return "bounded-test" }
-func (n *boundedPageNotifier) SeverityFloor() model.Severity { return model.SeverityHigh }
-func (n *boundedPageNotifier) Notify(_ context.Context, open, _ []model.Finding) error {
+func (n *boundedPageNotifier) Name() string { return "bounded-test" }
+func (n *boundedPageNotifier) SeverityFloor() model.Severity {
+	if n.floor == "" {
+		return model.SeverityHigh
+	}
+	return n.floor
+}
+func (n *boundedPageNotifier) Notify(_ context.Context, open, resolved []model.Finding) error {
 	if len(open) > 100 {
 		return fmt.Errorf("notifier received %d open findings; page bound is 100", len(open))
 	}
@@ -73,11 +80,43 @@ func (n *boundedPageNotifier) Notify(_ context.Context, open, _ []model.Finding)
 		n.maxOpen = len(open)
 	}
 	n.total += len(open)
+	n.resolved += len(resolved)
 	n.store.delivered(len(open))
 	return nil
 }
 
 var _ notify.Notifier = (*boundedPageNotifier)(nil)
+
+func TestDispatcherKeepsUnknownSeverityAtInfoFloor(t *testing.T) {
+	ctx := context.Background()
+	st := pgtest.New(t)
+	poolStore := st.(interface{ Pool() *pgxpool.Pool })
+	now := time.Now().UTC()
+	diff, err := st.AddDiscovered(ctx, []store.AssetUpsert{{
+		AssetInput: model.AssetInput{Kind: model.KindHostname, Key: "dispatcher-unknown.example", Source: "static", Zone: "example"},
+		Scope:      model.ScopeOwned,
+	}}, nil, now)
+	if err != nil || len(diff.Added) != 1 {
+		t.Fatalf("create asset: added=%d err=%v", len(diff.Added), err)
+	}
+	_, err = poolStore.Pool().Exec(ctx, `INSERT INTO findings
+		(fingerprint,check_name,asset_id,severity,severity_rank,title,status,first_seen,last_seen,resolved_at)
+		VALUES ('dispatcher-unknown-open','test.dispatcher',$1,'future',-1,'unknown open','open',$2,$2,NULL),
+		('dispatcher-unknown-resolved','test.dispatcher',$1,'future',-1,'unknown resolved','resolved',$2,$2,$3)`, diff.Added[0].ID, now, now.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracked := &pageObservedStore{Store: st}
+	n := &boundedPageNotifier{store: tracked, floor: model.SeverityInfo}
+	d := finding.NewDispatcher(tracked, []notify.Notifier{n}, time.Minute,
+		slog.New(slog.NewTextHandler(io.Discard, nil)), finding.WithEnricher(nil))
+	if err := d.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n.total != 1 || n.resolved != 1 {
+		t.Fatalf("info-floor unknown severity was dropped: open=%d resolved=%d", n.total, n.resolved)
+	}
+}
 
 func TestDispatcherStreamsLargePostgresFindingSetWithinPageBound(t *testing.T) {
 	ctx := context.Background()
