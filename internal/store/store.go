@@ -390,6 +390,11 @@ type Store interface {
 	ListIngestScopes(ctx context.Context) ([]IngestScope, error)
 	GetFinding(ctx context.Context, id int64) (*model.Finding, error)
 	ListFindings(ctx context.Context, f FindingFilter) ([]model.Finding, int, error)
+	// ListOpenFindingsPage returns open findings at or above minSeverity whose
+	// IDs are greater than afterID, ordered by ID and capped at limit. It is
+	// used by the notifier dispatcher to stream large open sets with bounded
+	// memory.
+	ListOpenFindingsPage(ctx context.Context, minSeverity model.Severity, afterID int64, limit int) ([]model.Finding, error)
 	ListFindingGroups(ctx context.Context, f FindingFilter) ([]FindingGroup, int, error)
 	// ChangeFindingStatus applies an operator action. Expired suppressions are
 	// returned to open by ExpireSuppressions.

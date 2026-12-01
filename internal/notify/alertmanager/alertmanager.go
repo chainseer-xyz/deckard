@@ -134,6 +134,9 @@ func redactRaw(s string) string {
 // Name implements notify.Notifier.
 func (n *Notifier) Name() string { return "alertmanager" }
 
+// SeverityFloor reports the lowest finding severity this notifier accepts.
+func (n *Notifier) SeverityFloor() model.Severity { return n.floor }
+
 // Notify re-asserts every open finding and reports the resolved ones. It is
 // idempotent: each call is a full re-assert. Findings not in StatusOpen are
 // never sent as open, and findings below the severity floor are not sent at
