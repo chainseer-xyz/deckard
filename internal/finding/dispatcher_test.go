@@ -52,7 +52,7 @@ func (s *dstore) ListOpenFindingsPage(_ context.Context, minSeverity model.Sever
 	var rows []model.Finding
 	for _, f := range s.open {
 		if f.ID > afterID && (f.Status == "" || f.Status == model.StatusOpen) &&
-			(f.Severity == "" && minSeverity == model.SeverityInfo || f.Severity.AtLeast(minSeverity)) {
+			(minSeverity == model.SeverityInfo || f.Severity.AtLeast(minSeverity)) {
 			rows = append(rows, f)
 		}
 	}
@@ -86,6 +86,7 @@ type fnotifier struct {
 	failAfter int // >0: succeed for this many calls, then fail (until setFail(false))
 	pan       bool
 	hang      bool
+	started   chan struct{}
 	open      [][]int64
 	res       [][]int64
 }
@@ -102,10 +103,17 @@ func (n *fnotifier) Notify(ctx context.Context, open, resolved []model.Finding) 
 	n.open = append(n.open, ids(open))
 	n.res = append(n.res, ids(resolved))
 	fail, pan, hang := n.fail, n.pan, n.hang
+	started := n.started
 	if n.failAfter > 0 && len(n.open) > n.failAfter {
 		fail = true
 	}
 	n.mu.Unlock()
+	if started != nil {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+	}
 	if pan {
 		panic("boom")
 	}
@@ -237,6 +245,35 @@ func TestFailingNotifierDoesNotBlockOthers(t *testing.T) {
 	err := d.Flush(context.Background())
 	if err == nil || ok.calls() != 1 {
 		t.Fatalf("err=%v ok.calls=%d", err, ok.calls())
+	}
+}
+
+func TestSlowNotifierDoesNotDelayHealthyNotifier(t *testing.T) {
+	st := &dstore{open: []model.Finding{{ID: 1}}}
+	slowStarted := make(chan struct{}, 1)
+	fastStarted := make(chan struct{}, 1)
+	slow := &fnotifier{name: "slow", hang: true, started: slowStarted}
+	fast := &fnotifier{name: "fast", started: fastStarted}
+	d := finding.NewDispatcher(st, notifyN{slow, fast}.list(), time.Minute, quiet, finding.WithNotifyTimeout(2*time.Second))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- d.Flush(ctx) }()
+	select {
+	case <-slowStarted:
+	case <-time.After(time.Second):
+		cancel()
+		t.Fatal("slow notifier did not start")
+	}
+	select {
+	case <-fastStarted:
+	case <-time.After(200 * time.Millisecond):
+		cancel()
+		<-done
+		t.Fatal("slow notifier blocked the healthy notifier")
+	}
+	cancel()
+	if err := <-done; err == nil {
+		t.Fatal("cancelled slow notifier should surface an error")
 	}
 }
 

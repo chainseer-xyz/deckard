@@ -372,7 +372,7 @@ func (s *Store) ListOpenFindingsPage(ctx context.Context, minSeverity model.Seve
 		return nil, fmt.Errorf("open findings page limit must be positive")
 	}
 	rows, err := s.pool.Query(ctx, `SELECT `+findingCols+findingFrom+`
-		WHERE f.status = 'open' AND f.severity_rank >= $1 AND f.id > $2
+		WHERE f.status = 'open' AND ($1::smallint = 0 OR f.severity_rank >= $1) AND f.id > $2
 		AND `+findingAssetVisible+`
 		ORDER BY f.id ASC LIMIT $3`, minSeverity.Rank(), afterID, limit)
 	if err != nil {
