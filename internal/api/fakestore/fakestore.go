@@ -379,6 +379,27 @@ func (s *Store) ListFindings(_ context.Context, f store.FindingFilter) ([]model.
 	return out[lo:hi], len(out), nil
 }
 
+func (s *Store) ListOpenFindingsPage(_ context.Context, minSeverity model.Severity, afterID int64, limit int) ([]model.Finding, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if limit < 1 {
+		return nil, nil
+	}
+	var out []model.Finding
+	for _, f := range s.Findings {
+		a := s.Assets[f.AssetID]
+		if f.ID <= afterID || f.Status != model.StatusOpen || !f.Severity.AtLeast(minSeverity) || !findingAssetVisible(a, f) {
+			continue
+		}
+		out = append(out, f)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
 func findingAssetVisible(a model.Asset, f model.Finding) bool {
 	return a.RemovedAt == nil || !model.NetworkKind(a.Kind) || model.IsRuntimeTool(strings.TrimPrefix(f.Check, model.IngestCheckPrefix))
 }
