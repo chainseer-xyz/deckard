@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -22,6 +23,10 @@ import (
 // exact configured cluster and namespace still exist. Synthetic RBAC chains,
 // missing API kinds, denied reads and connection failures cannot prove deletion.
 func VerifyResourceDeleted(ctx context.Context, sources []config.SourceConfig, f model.Finding) (map[string]any, error) {
+	// Verification holds the inventory lock. Bound the entire metadata lookup,
+	// including discovery on an unavailable API server.
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	const prefix = "k8s:uid:"
 	if f.Check != "ext.kubescape" || f.Source != "ingest:kubescape" || !strings.HasPrefix(f.IngestScope, prefix) {
 		return nil, fmt.Errorf("not an exact Kubernetes posture identity")
@@ -100,8 +105,12 @@ func VerifyResourceDeleted(ctx context.Context, sources []config.SourceConfig, f
 	if p[0] != "" {
 		gv = p[0] + "/" + p[1]
 	}
-	resources, err := dc.ServerResourcesForGroupVersion(gv)
-	if err != nil {
+	path := "/api/" + gv
+	if p[0] != "" {
+		path = "/apis/" + gv
+	}
+	var resources metav1.APIResourceList
+	if err := dc.RESTClient().Get().AbsPath(path).Do(ctx).Into(&resources); err != nil || resources.GroupVersion != gv {
 		return nil, fmt.Errorf("API kind discovery failed")
 	}
 	var resource *metav1.APIResource

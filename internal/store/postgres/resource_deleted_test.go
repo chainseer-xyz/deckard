@@ -37,26 +37,28 @@ func TestResourceDeletedHTTPPostgres(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api":
-			fmt.Fprint(w, `{"kind":"APIVersions","apiVersion":"v1","versions":["v1"]}`)
+			_, _ = fmt.Fprint(w, `{"kind":"APIVersions","apiVersion":"v1","versions":["v1"]}`)
 		case "/apis":
-			fmt.Fprint(w, `{"kind":"APIGroupList","apiVersion":"v1","groups":[{"name":"batch","versions":[{"groupVersion":"batch/v1","version":"v1"}],"preferredVersion":{"groupVersion":"batch/v1","version":"v1"}}]}`)
+			_, _ = fmt.Fprint(w, `{"kind":"APIGroupList","apiVersion":"v1","groups":[{"name":"batch","versions":[{"groupVersion":"batch/v1","version":"v1"}],"preferredVersion":{"groupVersion":"batch/v1","version":"v1"}}]}`)
 		case "/api/v1":
-			fmt.Fprint(w, `{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"v1","resources":[{"name":"namespaces","kind":"Namespace","namespaced":false,"verbs":["get"]}]}`)
+			_, _ = fmt.Fprint(w, `{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"v1","resources":[{"name":"namespaces","kind":"Namespace","namespaced":false,"verbs":["get"]}]}`)
 		case "/apis/batch/v1":
-			fmt.Fprint(w, `{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"batch/v1","resources":[{"name":"jobs","kind":"Job","namespaced":true,"verbs":["get"]}]}`)
+			_, _ = fmt.Fprint(w, `{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"batch/v1","resources":[{"name":"jobs","kind":"Job","namespaced":true,"verbs":["get"]}]}`)
 		case "/api/v1/namespaces/kube-system":
 			if state == "wrong-cluster" {
-				fmt.Fprint(w, `{"kind":"PartialObjectMetadata","apiVersion":"meta.k8s.io/v1","metadata":{"name":"kube-system","uid":"different-cluster"}}`)
+				_, _ = fmt.Fprint(w, `{"kind":"PartialObjectMetadata","apiVersion":"meta.k8s.io/v1","metadata":{"name":"kube-system","uid":"different-cluster"}}`)
 				return
 			}
-			json.NewEncoder(w).Encode(map[string]any{"kind": "PartialObjectMetadata", "apiVersion": "meta.k8s.io/v1", "metadata": map[string]any{"name": "kube-system", "uid": cluster}})
+			if err := json.NewEncoder(w).Encode(map[string]any{"kind": "PartialObjectMetadata", "apiVersion": "meta.k8s.io/v1", "metadata": map[string]any{"name": "kube-system", "uid": cluster}}); err != nil {
+				t.Error(err)
+			}
 		case "/api/v1/namespaces/example":
 			if state == "namespace-gone" {
 				w.WriteHeader(404)
-				fmt.Fprint(w, `{"kind":"Status","apiVersion":"v1","reason":"NotFound","details":{"name":"example","kind":"namespaces"},"code":404}`)
+				_, _ = fmt.Fprint(w, `{"kind":"Status","apiVersion":"v1","reason":"NotFound","details":{"name":"example","kind":"namespaces"},"code":404}`)
 				return
 			}
-			fmt.Fprint(w, `{"kind":"PartialObjectMetadata","apiVersion":"meta.k8s.io/v1","metadata":{"name":"example","uid":"namespace-uid"}}`)
+			_, _ = fmt.Fprint(w, `{"kind":"PartialObjectMetadata","apiVersion":"meta.k8s.io/v1","metadata":{"name":"example","uid":"namespace-uid"}}`)
 		case "/apis/batch/v1/namespaces/example/jobs/old-migrate":
 			if state == "transport" {
 				w.WriteHeader(503)
@@ -64,20 +66,20 @@ func TestResourceDeletedHTTPPostgres(t *testing.T) {
 			}
 			if state == "wrong404" {
 				w.WriteHeader(404)
-				fmt.Fprint(w, `{"kind":"Status","apiVersion":"v1","reason":"NotFound","details":{"name":"different-job","group":"batch","kind":"jobs"},"code":404}`)
+				_, _ = fmt.Fprint(w, `{"kind":"Status","apiVersion":"v1","reason":"NotFound","details":{"name":"different-job","group":"batch","kind":"jobs"},"code":404}`)
 				return
 			}
 			if state == "exists" {
-				fmt.Fprint(w, `{"kind":"PartialObjectMetadata","apiVersion":"meta.k8s.io/v1","metadata":{"name":"old-migrate","uid":"new-object"}}`)
+				_, _ = fmt.Fprint(w, `{"kind":"PartialObjectMetadata","apiVersion":"meta.k8s.io/v1","metadata":{"name":"old-migrate","uid":"new-object"}}`)
 				return
 			}
 			if state == "forbidden" {
 				w.WriteHeader(403)
-				fmt.Fprint(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403}`)
+				_, _ = fmt.Fprint(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403}`)
 				return
 			}
 			w.WriteHeader(404)
-			fmt.Fprint(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","details":{"name":"old-migrate","group":"batch","kind":"jobs"},"code":404}`)
+			_, _ = fmt.Fprint(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","details":{"name":"old-migrate","group":"batch","kind":"jobs"},"code":404}`)
 		default:
 			t.Errorf("unexpected Kubernetes request %s", r.URL.Path)
 			w.WriteHeader(500)
@@ -96,7 +98,7 @@ func TestResourceDeletedHTTPPostgres(t *testing.T) {
 	post := func(path string, body any, want int) []byte {
 		t.Helper()
 		data, _ := json.Marshal(body)
-		req := httptest.NewRequest("POST", path, strings.NewReader(string(data)))
+		req := httptest.NewRequestWithContext(t.Context(), "POST", path, strings.NewReader(string(data)))
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
@@ -153,7 +155,7 @@ func TestResourceDeletedHTTPPostgres(t *testing.T) {
 	limited := api.New(restricted)
 	requestBody, _ := json.Marshal(body)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest("POST", path, strings.NewReader(string(requestBody)))
+	req := httptest.NewRequestWithContext(t.Context(), "POST", path, strings.NewReader(string(requestBody)))
 	req.Header.Set("Authorization", "Bearer "+producer)
 	limited.Handler().ServeHTTP(rr, req)
 	if rr.Code != 403 {
@@ -161,7 +163,7 @@ func TestResourceDeletedHTTPPostgres(t *testing.T) {
 	}
 	unauth := api.New(api.Deps{Store: st, Auth: config.AuthConfig{Mode: "none"}})
 	rr = httptest.NewRecorder()
-	req = httptest.NewRequest("POST", path, strings.NewReader(string(requestBody)))
+	req = httptest.NewRequestWithContext(t.Context(), "POST", path, strings.NewReader(string(requestBody)))
 	unauth.Handler().ServeHTTP(rr, req)
 	if rr.Code != 403 {
 		t.Fatalf("auth-none resolve status%d", rr.Code)
@@ -237,7 +239,7 @@ func TestResourceDeletedHTTPPostgres(t *testing.T) {
 		if errors.Is(e, store.ErrResourceDeletionConflict) {
 			e = nil
 		} else {
-			e = fmt.Errorf("stale version result: %v", e)
+			e = fmt.Errorf("stale version result: %w", e)
 		}
 		errs <- e
 	}()

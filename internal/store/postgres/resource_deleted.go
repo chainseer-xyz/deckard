@@ -28,7 +28,7 @@ func (s *Store) ResolveDeletedResource(ctx context.Context, id int64, in store.R
 		}
 		proof, err = in.Verify(ctx, f)
 		if err != nil {
-			return fmt.Errorf("%w: %v", store.ErrResourceDeletionConflict, err)
+			return fmt.Errorf("%w: %w", store.ErrResourceDeletionConflict, err)
 		}
 		out = f
 		if in.DryRun {
