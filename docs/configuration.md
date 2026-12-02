@@ -1079,7 +1079,7 @@ notify:
 | `notify.alertmanager.urls` | | Alertmanager base URLs (deckard posts to `/api/v2/alerts`). Credentials in the URL are redacted from logs |
 | `notify.alertmanager.resend` | `4m` | Refresh interval for unchanged firing alerts |
 | `notify.alertmanager.timeout` | `10s` | Per-request timeout |
-| `notify.alertmanager.min_severity` | `info` | Lowest severity sent to Alertmanager. Open findings below it are not sent, and neither are their resolution notices (a notice is sent exactly when the finding's severity is at or above the floor, so nothing that was never sent gets "resolved"). Everything below the floor is still stored, shown in the UI and API, and counted in `deckard_findings_open`. The default sends everything |
+| `notify.alertmanager.min_severity` | `info` | Lowest severity that opens an alert. When a finding drops below the threshold, Deckard closes its previous alert. Findings below the threshold remain visible in the UI, API and `deckard_findings_open`. |
 
 `min_severity` only silences notification. It differs from the per-check
 `checks.http.headers.min_severity`, which drops the findings entirely, so they
@@ -1090,11 +1090,11 @@ severity is later raised above the floor (for example by KEV enrichment) is
 sent from the next notification cycle on.
 
 Deckard polls for new findings, severity changes, reopens and recoveries every
-half `resend`, up to one minute. PostgreSQL records each receiver's successful
+half `resend`, up to one minute. PostgreSQL records each notifier's successful
 deliveries, so a retry or restart resumes pending work. Unchanged open findings
 renew their Alertmanager alert at the `resend` interval. Each renewal sets
-`endsAt` to two intervals ahead. A severity or routing-label change closes the previous alert series before
-opening the new one. Acknowledging or suppressing a finding also withdraws its
+`endsAt` to two intervals ahead. A severity or routing-label change closes the
+previous alert series before opening the new one. Acknowledging or suppressing a finding also withdraws its
 alert on the next poll. The finding keeps its operator-selected status.
 
 Set the Alertmanager route's `repeat_interval` to control reminders to people.
