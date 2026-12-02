@@ -246,6 +246,17 @@ type AssetSummary struct {
 	LastScan     *time.Time     `json:"last_scan"`
 }
 
+// NotificationQuery pages one notifier's new or changed findings and lease renewals.
+type NotificationQuery struct {
+	Notifier      string
+	Status        model.FindingStatus
+	Floor         model.Severity
+	AfterID       int64
+	Limit         int
+	RefreshBefore time.Time
+	ResolvedSince time.Time
+}
+
 // StatusChange is an operator action on a finding.
 type StatusChange struct {
 	Status model.FindingStatus
@@ -390,11 +401,10 @@ type Store interface {
 	ListIngestScopes(ctx context.Context) ([]IngestScope, error)
 	GetFinding(ctx context.Context, id int64) (*model.Finding, error)
 	ListFindings(ctx context.Context, f FindingFilter) ([]model.Finding, int, error)
-	// ListOpenFindingsPage returns open findings at or above minSeverity whose
-	// IDs are greater than afterID, ordered by ID and capped at limit. It is
-	// used by the notifier dispatcher to stream large open sets with bounded
-	// memory.
-	ListOpenFindingsPage(ctx context.Context, minSeverity model.Severity, afterID int64, limit int) ([]model.Finding, error)
+	// ListNotificationPage selects due findings before loading their evidence.
+	ListNotificationPage(ctx context.Context, q NotificationQuery) ([]model.Finding, error)
+	// RecordNotifications acknowledges the versions actually sent, after delivery.
+	RecordNotifications(ctx context.Context, notifier string, findings []model.Finding, at time.Time) error
 	ListFindingGroups(ctx context.Context, f FindingFilter) ([]FindingGroup, int, error)
 	// ChangeFindingStatus applies an operator action. Expired suppressions are
 	// returned to open by ExpireSuppressions.

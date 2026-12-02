@@ -29,17 +29,20 @@ type pageObservedStore struct {
 	readAhead     bool
 }
 
-func (s *pageObservedStore) ListOpenFindingsPage(ctx context.Context, floor model.Severity, afterID int64, limit int) ([]model.Finding, error) {
+func (s *pageObservedStore) ListNotificationPage(ctx context.Context, q store.NotificationQuery) ([]model.Finding, error) {
+	if q.Status != model.StatusOpen {
+		return s.Store.ListNotificationPage(ctx, q)
+	}
 	s.mu.Lock()
 	if s.pendingRows > 0 && !s.pageDelivered {
 		s.readAhead = true
 	}
 	s.mu.Unlock()
-	rows, err := s.Store.ListOpenFindingsPage(ctx, floor, afterID, limit)
+	rows, err := s.Store.ListNotificationPage(ctx, q)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.queries++
-	s.floor = floor
+	s.floor = q.Floor
 	s.pendingRows = len(rows)
 	s.pageDelivered = len(rows) == 0
 	if len(rows) > s.maxRows {
@@ -73,8 +76,8 @@ func (n *boundedPageNotifier) SeverityFloor() model.Severity {
 	return n.floor
 }
 func (n *boundedPageNotifier) Notify(_ context.Context, open, resolved []model.Finding) error {
-	if len(open) > 100 {
-		return fmt.Errorf("notifier received %d open findings; page bound is 100", len(open))
+	if len(open) > 100 || len(resolved) > 100 {
+		return fmt.Errorf("notifier received open=%d resolved=%d; page bound is 100", len(open), len(resolved))
 	}
 	if len(open) > n.maxOpen {
 		n.maxOpen = len(open)
@@ -168,4 +171,38 @@ func TestDispatcherStreamsLargePostgresFindingSetWithinPageBound(t *testing.T) {
 	if tracked.queries != highFindings/100+1 {
 		t.Fatalf("queried %d pages, want %d including the terminal empty page", tracked.queries, highFindings/100+1)
 	}
+
+	// A routine scan refresh does not re-notify, but a severity change does.
+	_, err = poolStore.Pool().Exec(ctx, `UPDATE findings SET last_seen = $1,
+		severity = CASE WHEN fingerprint = 'dispatcher-load-149565' THEN 'critical' ELSE severity END,
+		severity_rank = CASE WHEN fingerprint = 'dispatcher-load-149565' THEN 4 ELSE severity_rank END
+		WHERE severity = 'high'`, now.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = d.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n.total != highFindings+1 {
+		t.Fatalf("severity change: got %d new assertions", n.total-highFindings)
+	}
+
+	// More than the old 10,000-entry memory tracker recover at once. Restart
+	// after an outage: earlier assertions still receive one recovery each.
+	resolvedAt := now.Add(2 * time.Minute)
+	_, err = poolStore.Pool().Exec(ctx, `UPDATE findings SET status='resolved', resolved_at=$1 WHERE severity_rank >=3`, resolvedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := now.Add(time.Hour)
+	restarted := finding.NewDispatcher(tracked, []notify.Notifier{n}, time.Minute, nil, finding.WithEnricher(nil), finding.WithClock(func() time.Time { return later }))
+	for range 2 {
+		if err := restarted.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n.resolved != highFindings {
+		t.Fatalf("delivered %d recoveries, want %d", n.resolved, highFindings)
+	}
+
 }

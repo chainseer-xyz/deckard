@@ -28,7 +28,6 @@ type options struct {
 	newTicker      func(d time.Duration) Ticker
 	ignore         map[string][]string
 	notifyTimeout  time.Duration
-	maxTracked     int
 	enricher       *Enricher
 	enricherSet    bool
 	suppressions   []config.Suppression
@@ -47,7 +46,6 @@ func buildOptions(opts []Option) options {
 		now:           time.Now,
 		newTicker:     func(d time.Duration) Ticker { return realTicker{time.NewTicker(d)} },
 		notifyTimeout: 30 * time.Second,
-		maxTracked:    10000,
 		batchSize:     defaultBatchSize,
 	}
 	for _, f := range opts {
@@ -91,9 +89,6 @@ func WithSuppressions(s []config.Suppression) Option {
 
 // WithBatchSize sets the maximum open findings per Notify call (default 100).
 func WithBatchSize(n int) Option { return func(o *options) { o.batchSize = n } }
-
-// WithMaxTracked bounds the dispatcher's per-notifier resolved-notice memory.
-func WithMaxTracked(n int) Option { return func(o *options) { o.maxTracked = n } }
 
 // ProcessorConfig is the processor's tuning.
 type ProcessorConfig struct {

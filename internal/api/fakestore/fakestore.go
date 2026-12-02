@@ -16,7 +16,8 @@ import (
 
 // Store is an in-memory store.Store.
 type Store struct {
-	mu sync.Mutex
+	Notifications NotificationHistory
+	mu            sync.Mutex
 
 	PingErr   error
 	StatsErr  error
@@ -379,25 +380,28 @@ func (s *Store) ListFindings(_ context.Context, f store.FindingFilter) ([]model.
 	return out[lo:hi], len(out), nil
 }
 
-func (s *Store) ListOpenFindingsPage(_ context.Context, minSeverity model.Severity, afterID int64, limit int) ([]model.Finding, error) {
+func (s *Store) ListNotificationPage(_ context.Context, q store.NotificationQuery) ([]model.Finding, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if limit < 1 {
-		return nil, nil
-	}
 	var out []model.Finding
 	for _, f := range s.Findings {
-		a := s.Assets[f.AssetID]
-		if f.ID <= afterID || f.Status != model.StatusOpen || minSeverity != model.SeverityInfo && !f.Severity.AtLeast(minSeverity) || !findingAssetVisible(a, f) {
+		if f.Status != q.Status || f.ID <= q.AfterID || !s.Notifications.Due(q, f) {
+			continue
+		}
+		if f.Status == model.StatusOpen && !findingAssetVisible(s.Assets[f.AssetID], f) {
 			continue
 		}
 		out = append(out, f)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	if len(out) > limit {
-		out = out[:limit]
-	}
-	return out, nil
+	return out[:min(q.Limit, len(out))], nil
+}
+
+func (s *Store) RecordNotifications(_ context.Context, notifier string, fs []model.Finding, at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Notifications.Record(notifier, fs, at)
+	return nil
 }
 
 func findingAssetVisible(a model.Asset, f model.Finding) bool {
