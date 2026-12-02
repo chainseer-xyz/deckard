@@ -618,7 +618,9 @@ For an exact single Kubernetes object, an authenticated operator may POST
 (or set it true) first. Inspect the returned cluster/object proof. To commit,
 repeat with `dry_run: false`; Deckard rechecks identity and deletion under its
 inventory/ingest identity lock. Producer tokens and unauthenticated mode cannot
-use this action. No scheduled bulk cleanup is enabled.
+use this action. No scheduled bulk cleanup is enabled. The scheduled Kubescape uploader preserves the scan start time on every retry.
+For manual imports, Deckard uses the native report's `generationTime`. Pass
+`--observed-at` with the scan time when importing older reports without this field.
 
 The configured Kubernetes source must match the finding's kube-system Namespace
 UID. Only a metadata GET returning NotFound for that exact served resource

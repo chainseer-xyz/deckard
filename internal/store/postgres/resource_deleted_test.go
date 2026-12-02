@@ -134,6 +134,7 @@ func TestResourceDeletedHTTPPostgres(t *testing.T) {
 		t.Fatal("empty partial report resolved finding")
 	}
 	body := map[string]any{"reason": "resource_deleted", "note": "verified deleted migration", "fingerprint": f.Fingerprint, "expected_last_seen": f.LastSeen}
+	post("/api/v1/findings/900000000/resolve", body, 404)
 	state = "exists"
 	post(path, body, 409)
 	state = "forbidden"

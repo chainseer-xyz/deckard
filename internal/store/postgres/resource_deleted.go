@@ -21,7 +21,7 @@ func (s *Store) ResolveDeletedResource(ctx context.Context, id int64, in store.R
 		}
 		f, err := getFinding(ctx, tx, id)
 		if err != nil {
-			return err
+			return notFound(err)
 		}
 		if f.Check != "ext.kubescape" || f.Source != "ingest:kubescape" || f.Status == model.StatusResolved || f.Fingerprint != in.Fingerprint || !f.LastSeen.Equal(in.LastSeen) || in.Verify == nil || in.Note == "" || in.Actor == "" {
 			return store.ErrResourceDeletionConflict
