@@ -375,6 +375,8 @@ type AlertmanagerConfig struct {
 	// (info|low|medium|high|critical). Findings below it are still stored and
 	// shown; they are only not notified.
 	MinSeverity string `koanf:"min_severity"`
+	// ExcludeChecks affects notification only; findings remain stored and visible.
+	ExcludeChecks []string `koanf:"exclude_checks"`
 	// BasicAuth credentials, optional.
 	Username    string `koanf:"username"`
 	PasswordEnv string `koanf:"password_env"`

@@ -240,11 +240,17 @@ func TestDispatcherClosesPreviousAlertmanagerLabels(t *testing.T) {
 		mu.Unlock()
 	}))
 	defer server.Close()
-	n, err := alertmanager.New(config.AlertmanagerConfig{URLs: []string{server.URL}, MinSeverity: "high", Resend: refresh}, nil, nil, alertmanager.WithClock(clock))
-	if err != nil {
-		t.Fatal(err)
+	newDispatcher := func(excluded ...string) *finding.Dispatcher {
+		t.Helper()
+		n, err := alertmanager.New(config.AlertmanagerConfig{
+			URLs: []string{server.URL}, MinSeverity: "high", Resend: refresh, ExcludeChecks: excluded,
+		}, nil, nil, alertmanager.WithClock(clock))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return finding.NewDispatcher(st, []notify.Notifier{n}, refresh, nil, finding.WithEnricher(nil), finding.WithClock(clock))
 	}
-	d := finding.NewDispatcher(st, []notify.Notifier{n}, refresh, nil, finding.WithEnricher(nil), finding.WithClock(clock))
+	d := newDispatcher()
 	poll := func(count int) []alert {
 		t.Helper()
 		now = now.Add(time.Minute)
@@ -302,9 +308,32 @@ func TestDispatcherClosesPreviousAlertmanagerLabels(t *testing.T) {
 		t.Fatal(err)
 	}
 	raised := poll(1)[0]
-	if err := st.ChangeFindingStatus(ctx, id, store.StatusChange{Status: model.StatusAcknowledged, Actor: "operator"}, now); err != nil {
+
+	// Restart with an exclusion. Only the previously asserted series needs a
+	// withdrawal. Excluded rows must never acquire a delivery receipt in SQL.
+	d = newDispatcher("example.check", "example.quiet")
+	if _, err := pool.Exec(ctx, `INSERT INTO findings
+		(fingerprint, check_name, asset_id, severity, severity_rank, title, status, first_seen, last_seen, resolved_at)
+		VALUES ('quiet-open','example.quiet',$1,'high',3,'open','open',$2,$2,NULL),
+		       ('quiet-resolved','example.quiet',$1,'high',3,'recovered','resolved',$2,$2,$2)`, diff.Added[0].ID, now); err != nil {
 		t.Fatal(err)
 	}
 	closed(raised, poll(1)[0])
+	poll(0)
+	var receipts int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM notification_deliveries d
+		JOIN findings f ON f.id=d.finding_id WHERE f.check_name='example.quiet'`).Scan(&receipts); err != nil || receipts != 0 {
+		t.Fatalf("excluded findings acquired %d delivery receipts: %v", receipts, err)
+	}
+
+	d = newDispatcher("example.quiet")
+	restored := poll(1)[0]
+	if !maps.Equal(raised.Labels, restored.Labels) || !restored.EndsAt.Equal(now.Add(2*refresh)) {
+		t.Fatalf("removing the exclusion did not restore the open alert: %+v", restored)
+	}
+	if err := st.ChangeFindingStatus(ctx, id, store.StatusChange{Status: model.StatusAcknowledged, Actor: "operator"}, now); err != nil {
+		t.Fatal(err)
+	}
+	closed(restored, poll(1)[0])
 	poll(0)
 }

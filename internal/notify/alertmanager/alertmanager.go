@@ -11,6 +11,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -35,19 +36,20 @@ var _ notify.Notifier = (*Notifier)(nil)
 
 // Notifier posts findings to one or more Alertmanager instances.
 type Notifier struct {
-	endpoints []string // full POST URLs
-	display   []string // redacted URLs, safe to log
-	resend    time.Duration
-	timeout   time.Duration
-	user      string
-	pass      string
-	baseURL   string
-	client    *http.Client
-	now       func() time.Time
-	attempts  int
-	backoff   time.Duration
-	log       *slog.Logger
-	floor     model.Severity // notify.alertmanager.min_severity
+	endpoints     []string // full POST URLs
+	display       []string // redacted URLs, safe to log
+	resend        time.Duration
+	timeout       time.Duration
+	user          string
+	pass          string
+	baseURL       string
+	client        *http.Client
+	now           func() time.Time
+	attempts      int
+	backoff       time.Duration
+	log           *slog.Logger
+	floor         model.Severity // notify.alertmanager.min_severity
+	excludeChecks []string
 }
 
 // Option customises a Notifier.
@@ -87,6 +89,7 @@ func New(cfg config.AlertmanagerConfig, getenv func(string) string, log *slog.Lo
 		resend: cfg.Resend, timeout: cfg.Timeout, user: cfg.Username,
 		client: &http.Client{}, now: time.Now,
 		attempts: defaultAttempts, backoff: defaultBackoff, log: log,
+		excludeChecks: slices.Clone(cfg.ExcludeChecks),
 	}
 	if n.resend <= 0 {
 		n.resend = defaultResend
@@ -137,10 +140,13 @@ func (n *Notifier) Name() string { return "alertmanager" }
 // SeverityFloor reports the lowest finding severity this notifier accepts.
 func (n *Notifier) SeverityFloor() model.Severity { return n.floor }
 
-// Notify sends the supplied assertions and recoveries at or above the severity
-// floor. It succeeds when at least one Alertmanager accepts each batch.
+// ExcludedChecks lists the exact checks the dispatcher can omit from its query.
+func (n *Notifier) ExcludedChecks() []string { return slices.Clone(n.excludeChecks) }
+
+// Notify sends the supplied assertions and recoveries that match this notifier's
+// filters. It succeeds when at least one Alertmanager accepts each batch.
 func (n *Notifier) Notify(ctx context.Context, open []model.Finding, resolved []model.Finding) error {
-	return n.send(ctx, buildPayload(n.aboveFloor(open), n.aboveFloor(resolved), n.now(), n.resend, n.baseURL))
+	return n.send(ctx, buildPayload(n.eligible(open), n.eligible(resolved), n.now(), n.resend, n.baseURL))
 }
 
 // Withdraw closes the exact labels acknowledged by an earlier delivery, even
@@ -163,15 +169,14 @@ func (n *Notifier) send(ctx context.Context, alerts []postableAlert) error {
 	return errors.Join(errs...)
 }
 
-// aboveFloor filters current findings. Withdraw uses the labels of a previously
-// accepted alert to close it when a status, label or filter changes.
-func (n *Notifier) aboveFloor(fs []model.Finding) []model.Finding {
-	if n.floor.Rank() <= model.SeverityInfo.Rank() {
+func (n *Notifier) eligible(fs []model.Finding) []model.Finding {
+	includeAllSeverities := n.floor.Rank() <= model.SeverityInfo.Rank()
+	if includeAllSeverities && len(n.excludeChecks) == 0 {
 		return fs
 	}
 	out := fs[:0:0]
 	for _, f := range fs {
-		if f.Severity.AtLeast(n.floor) {
+		if (includeAllSeverities || f.Severity.AtLeast(n.floor)) && !slices.Contains(n.excludeChecks, f.Check) {
 			out = append(out, f)
 		}
 	}
