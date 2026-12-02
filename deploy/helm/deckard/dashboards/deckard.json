@@ -2,7 +2,7 @@
   "title": "deckard: attack surface",
   "uid": "deckard-surface",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "editable": true,
   "refresh": "1m",
   "time": { "from": "now-24h", "to": "now" },
@@ -60,8 +60,48 @@
       "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 1 }] } }, "overrides": [] }
     },
     {
+      "id": 15, "type": "stat", "title": "Scan age",
+      "description": "Time since the latest successful stored scan completed.",
+      "gridPos": { "h": 4, "w": 5, "x": 0, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [{ "expr": "time() - max(deckard_scan_last_success_timestamp)", "instant": true, "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "s", "color": { "mode": "fixed", "fixedColor": "blue" } }, "overrides": [] }
+    },
+    {
+      "id": 16, "type": "stat", "title": "Failed collectors",
+      "description": "Collectors with a firing DeckardCollectorFailed alert.",
+      "gridPos": { "h": 4, "w": 5, "x": 5, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [{ "expr": "count(max by(cluster,namespace,collector) (ALERTS{alertname=\"DeckardCollectorFailed\",alertstate=\"firing\"})) or vector(0)", "instant": true, "refId": "A" }],
+      "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 1 }] } }, "overrides": [] }
+    },
+    {
+      "id": 17, "type": "stat", "title": "Delivery failures",
+      "description": "Scheduled notification cycles that failed within the last hour.",
+      "gridPos": { "h": 4, "w": 5, "x": 10, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [{ "expr": "sum(increase(deckard_notification_dispatch_failures_total[1h]))", "instant": true, "refId": "A" }],
+      "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 1 }] } }, "overrides": [] }
+    },
+    {
+      "id": 18, "type": "stat", "title": "Server restarts",
+      "description": "Container restarts since each current Deckard pod was created.",
+      "gridPos": { "h": 4, "w": 5, "x": 15, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [{ "expr": "max by(cluster,namespace,pod) (kube_pod_container_status_restarts_total{container=\"deckard\"})", "legendFormat": "{{namespace}}/{{pod}}", "instant": true, "refId": "A" }],
+      "fieldConfig": { "defaults": { "color": { "mode": "fixed", "fixedColor": "blue" } }, "overrides": [] }
+    },
+    {
+      "id": 19, "type": "stat", "title": "Source gaps",
+      "description": "Sources whose latest sync recorded a coverage warning. Open Sources & Scans for details.",
+      "gridPos": { "h": 4, "w": 4, "x": 20, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [{ "expr": "sum(max by(cluster,namespace,source) (deckard_source_sync_warning))", "instant": true, "refId": "A" }],
+      "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 1 }] } }, "overrides": [] }
+    },
+    {
       "id": 7, "type": "timeseries", "title": "Open findings by severity",
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "targets": [{ "expr": "sum by (severity) (deckard_findings_open)", "legendFormat": "{{severity}}", "refId": "A" }],
       "fieldConfig": {
@@ -76,39 +116,39 @@
     },
     {
       "id": 8, "type": "bargauge", "title": "Open findings by check",
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "targets": [{ "expr": "topk(15, sum by (check) (deckard_findings_open))", "legendFormat": "{{check}}", "refId": "A" }],
       "options": { "orientation": "horizontal", "displayMode": "gradient" }
     },
     {
       "id": 9, "type": "timeseries", "title": "Assets by kind",
-      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 12 },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 16 },
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "targets": [{ "expr": "sum by (kind) (deckard_assets)", "legendFormat": "{{kind}}", "refId": "A" }]
     },
     {
       "id": 10, "type": "timeseries", "title": "Inventory changes (per hour)",
-      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 12 },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 16 },
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "targets": [{ "expr": "sum by (type) (increase(deckard_inventory_changes_total[1h]))", "legendFormat": "{{type}}", "refId": "A" }]
     },
     {
       "id": 11, "type": "timeseries", "title": "Queue depth",
-      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 12 },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 16 },
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "targets": [{ "expr": "sum by (queue) (deckard_queue_depth)", "legendFormat": "{{queue}}", "refId": "A" }]
     },
     {
       "id": 12, "type": "timeseries", "title": "Scan duration p95 by check",
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 20 },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 24 },
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "targets": [{ "expr": "histogram_quantile(0.95, sum by (le, check) (rate(deckard_scan_duration_seconds_bucket[15m])))", "legendFormat": "{{check}}", "refId": "A" }],
       "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] }
     },
     {
       "id": 13, "type": "timeseries", "title": "Checks run / errors per minute",
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 20 },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 24 },
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "targets": [
         { "expr": "sum(rate(deckard_checks_run_total[5m])) * 60", "legendFormat": "runs", "refId": "A" },
@@ -117,7 +157,7 @@
     },
     {
       "id": 14, "type": "table", "title": "Source sync health",
-      "gridPos": { "h": 7, "w": 24, "x": 0, "y": 28 },
+      "gridPos": { "h": 7, "w": 24, "x": 0, "y": 32 },
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "targets": [
         { "expr": "time() - deckard_source_last_success_timestamp", "format": "table", "instant": true, "refId": "A" }

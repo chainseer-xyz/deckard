@@ -100,11 +100,20 @@ const (
 	RelContains   RelationType = "contains"
 )
 
+// FeatureFact is one native producer's independently observed contribution.
+type FeatureFact struct {
+	Zone  string         `json:"zone,omitempty"`
+	Attrs map[string]any `json:"attrs,omitempty"`
+}
+
 // SourceFact is the most recent metadata one inventory source reported.
 // A missing entry means that source's metadata is unknown, not empty.
 type SourceFact struct {
-	Zone  string         `json:"zone,omitempty"`
-	Attrs map[string]any `json:"attrs,omitempty"`
+	// FeatureFacts retains each native discovery partition independently.
+	// It is provenance, not canonical scanner attributes or network authority.
+	FeatureFacts map[string]FeatureFact `json:"feature_facts,omitempty"`
+	Zone         string                 `json:"zone,omitempty"`
+	Attrs        map[string]any         `json:"attrs,omitempty"`
 }
 
 // Asset is a node in the inventory graph. Source, Zone and Attrs project the
@@ -126,11 +135,13 @@ type Asset struct {
 
 // AssetInput is what sources and checks hand to the inventory.
 type AssetInput struct {
-	Kind   AssetKind      `json:"kind"`
-	Key    string         `json:"key"`
-	Source string         `json:"source"`
-	Zone   string         `json:"zone,omitempty"`
-	Attrs  map[string]any `json:"attrs,omitempty"`
+	// DiscoveryFacts is accepted only from trusted native sources.
+	DiscoveryFacts map[string]FeatureFact `json:"-"`
+	Kind           AssetKind              `json:"kind"`
+	Key            string                 `json:"key"`
+	Source         string                 `json:"source"`
+	Zone           string                 `json:"zone,omitempty"`
+	Attrs          map[string]any         `json:"attrs,omitempty"`
 }
 
 // RelationInput links two assets by (kind, key).

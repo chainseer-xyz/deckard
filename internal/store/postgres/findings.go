@@ -117,6 +117,7 @@ type reconcileSet struct {
 	now          time.Time
 	// Written on insert; empty for built-in checks.
 	ingestScope string
+	observedAt  time.Time // scanner timestamp for resource-deletion replay protection
 	source      string
 }
 
@@ -143,6 +144,30 @@ func reconcileTx(ctx context.Context, tx pgx.Tx, set reconcileSet) (store.Reconc
 		existing[f.Fingerprint] = f
 	}
 
+	// One bounded query per run; never one query per imported finding.
+	deletedReplay := map[int64]bool{}
+	if set.check == "ext.kubescape" && len(set.existing) > 0 {
+		ids := make([]int64, 0, len(set.existing))
+		for _, f := range set.existing {
+			ids = append(ids, f.ID)
+		}
+		rows, err := tx.Query(ctx, `SELECT finding_id FROM finding_resource_deletions WHERE finding_id=ANY($1::bigint[]) AND observed_through >= $2`, ids, set.observedAt)
+		if err != nil {
+			return res, cnt, err
+		}
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return res, cnt, err
+			}
+			deletedReplay[id] = true
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return res, cnt, err
+		}
+	}
 	var order []string
 	byFP := map[string]reconcileItem{}
 	for _, it := range set.items {
@@ -176,6 +201,10 @@ func reconcileTx(ctx context.Context, tx pgx.Tx, set reconcileSet) (store.Reconc
 			if err := addEvent(ctx, tx, "finding_opened", nf.AssetKey, findingEventData(nf), set.now); err != nil {
 				return res, cnt, err
 			}
+			continue
+		}
+
+		if deletedReplay[old.ID] {
 			continue
 		}
 
@@ -317,6 +346,9 @@ func findingWhere(f store.FindingFilter) where {
 	}
 	if f.AttentionOnly {
 		w.add("f.status = 'open' AND (f.severity_rank >= 3 OR " + findingKEV + ")")
+	}
+	if !f.SeenAfter.IsZero() {
+		w.add("deckard_finding_seen_at(f.check_name, f.source, f.last_seen, f.evidence) BETWEEN ? AND ?", f.SeenAfter, f.SeenUntil)
 	}
 	if !f.FirstSeenAfter.IsZero() {
 		w.add("f.first_seen >= ?", f.FirstSeenAfter)

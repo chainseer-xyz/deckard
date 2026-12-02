@@ -6,6 +6,8 @@ import type { GroupBy } from './triage';
 
 export type SortKey = 'severity' | 'last_seen' | 'first_seen';
 export const SORT_KEYS: SortKey[] = ['severity', 'last_seen', 'first_seen'];
+export const SEEN_WINDOWS = { '1h': 'Last hour', '24h': 'Last 24 hours', '7d': 'Last 7 days' } as const;
+export type SeenWindow = keyof typeof SEEN_WINDOWS;
 export type SortDir = 'asc' | 'desc';
 
 export interface FindingsFilter {
@@ -21,6 +23,7 @@ export interface FindingsFilter {
   assetId?: number;
   q: string;
   groupBy: GroupBy;
+  seenWithin?: SeenWindow;
   sort: SortKey;
   dir: SortDir;
   page: number; // 1-based
@@ -64,6 +67,8 @@ export function parseFilter(sp: URLSearchParams): FindingsFilter {
   f.zone = sp.get('zone') ?? '';
   f.source = sp.get('source') ?? '';
   f.q = sp.get('q') ?? '';
+  const seen = sp.get('seen_within');
+  if (seen && Object.hasOwn(SEEN_WINDOWS, seen)) f.seenWithin = seen as SeenWindow;
   const aid = Number(sp.get('asset_id'));
   if (Number.isInteger(aid) && aid > 0) f.assetId = aid;
   const group = sp.get('group');
@@ -91,6 +96,7 @@ export function toSearchParams(f: FindingsFilter): URLSearchParams {
   if (f.source) sp.set('source', f.source);
   if (f.assetId) sp.set('asset_id', String(f.assetId));
   if (f.q) sp.set('q', f.q);
+  if (f.seenWithin) sp.set('seen_within', f.seenWithin);
   if (f.groupBy !== 'none') sp.set('group', f.groupBy);
   if (f.sort !== defaultFilter.sort) sp.set('sort', f.sort);
   if (f.dir !== defaultFilter.dir) sp.set('dir', f.dir);
@@ -113,6 +119,7 @@ export function toApiParams(f: FindingsFilter): Omit<FindingsParams, 'limit' | '
     source: f.source || undefined,
     asset_id: f.assetId,
     q: f.q || undefined,
+    seen_within: f.seenWithin,
     sort: f.sort,
     direction: f.dir,
   };
