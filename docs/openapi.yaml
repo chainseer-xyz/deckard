@@ -224,6 +224,8 @@ paths:
         - {name: group_by, in: query, schema: {type: string, enum: [asset, check, zone]}}
         - {name: group_key, in: query, description: Requires group_by; selects members rather than group aggregates, allowEmptyValue: true, schema: {type: string, maxLength: 8192}}
         - {name: attention, in: query, schema: {type: boolean, default: false}}
+        - {name: seen_as_of, in: query, schema: {type: string, format: date-time}, description: Optional fixed end for a seen_within window. Defaults to server time. Future values use server time.}
+        - {name: seen_within, in: query, schema: {type: string, enum: [1h, 24h, 7d]}, description: Uses sensor event time for runtime incidents and last report time for other findings. Omit for all time.}
         - {name: first_seen_after, in: query, schema: {type: string, format: date-time}}
         - {$ref: '#/components/parameters/Limit'}
         - {$ref: '#/components/parameters/Offset'}

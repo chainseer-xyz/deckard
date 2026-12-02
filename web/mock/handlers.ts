@@ -6,6 +6,7 @@ import type { GroupBy } from '../src/lib/triage';
 import { sortFindings } from '../src/lib/findingsFilter';
 import type { SortKey } from '../src/lib/findingsFilter';
 import { assetFindingStats, lastScanByAsset, sortByFindings } from '../src/lib/inventory';
+import { runtimeContext } from '../src/lib/runtimeFinding';
 import * as d from './data';
 
 export interface MockState {
@@ -98,6 +99,18 @@ export function makeHandlers(state: MockState = { findings: d.makeFindings(), ca
       if (g('asset_id')) items = items.filter((f) => f.asset_id === Number(g('asset_id')));
       if (g('q')) items = items.filter((f) => `${f.title} ${f.asset_key}`.toLowerCase().includes((g('q') as string).toLowerCase()));
       if (g('first_seen_after')) items = items.filter((f) => Date.parse(f.first_seen) >= Date.parse(g('first_seen_after') as string));
+      const seenWindow = g('seen_within');
+      if (seenWindow) {
+        const hours = { '1h': 1, '24h': 24, '7d': 168 }[seenWindow];
+        if (!hours) return HttpResponse.json({ error: { code: 'invalid_query', message: 'invalid seen_within' } }, { status: 400 });
+        const until = g('seen_as_of') ? Math.min(Date.now(), Date.parse(g('seen_as_of')!)) : Date.now();
+        const after = until - hours * 3_600_000;
+        items = items.filter((f) => {
+          const runtime = runtimeContext(f);
+          const seen = Date.parse(runtime ? runtime.lastEvent ?? '' : f.last_seen);
+          return seen >= after && seen <= until;
+        });
+      }
       if (g('attention') === 'true') items = needsAttention(items);
       if (g('sort') && g('sort') !== 'attention' && g('sort') !== 'count') {
         items = sortFindings(items, g('sort') as SortKey, g('direction') === 'asc' ? 'asc' : 'desc');

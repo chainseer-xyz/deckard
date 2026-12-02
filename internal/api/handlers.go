@@ -346,8 +346,10 @@ func (s *Server) assetGraph(w http.ResponseWriter, r *http.Request) {
 
 // ---- findings ----
 
+var findingSeenWindows = map[string]time.Duration{"1h": time.Hour, "24h": 24 * time.Hour, "7d": 7 * 24 * time.Hour}
+
 func (s *Server) listFindings(w http.ResponseWriter, r *http.Request) {
-	q := newQuery(r, "status", "min_severity", "severity", "check", "zone", "source", "asset_id", "q", "sort", "direction", "group_by", "group_key", "attention", "first_seen_after", "limit", "offset")
+	q := newQuery(r, "status", "min_severity", "severity", "check", "zone", "source", "asset_id", "q", "sort", "direction", "group_by", "group_key", "attention", "first_seen_after", "seen_within", "seen_as_of", "limit", "offset")
 	f := store.FindingFilter{
 		MinSeverity:   model.Severity(q.enum("min_severity", func(v string) bool { return model.Severity(v).Valid() })),
 		Severity:      model.Severity(q.enum("severity", func(v string) bool { return model.Severity(v).Valid() })),
@@ -373,6 +375,16 @@ func (s *Server) listFindings(w http.ResponseWriter, r *http.Request) {
 	}
 	if f.Sort == "count" && (f.GroupBy == "" || f.GroupKey != nil) {
 		q.fail("sort=count requires grouped results")
+	}
+	window := q.enum("seen_within", func(v string) bool { _, ok := findingSeenWindows[v]; return ok })
+	if window != "" {
+		f.SeenUntil = s.clock.Now()
+		if end, ok := q.timeParam("seen_as_of"); ok && end.Before(f.SeenUntil) {
+			f.SeenUntil = end
+		}
+		f.SeenAfter = f.SeenUntil.Add(-findingSeenWindows[window])
+	} else if q.v.Has("seen_as_of") {
+		q.fail("seen_as_of requires seen_within")
 	}
 	if after, ok := q.timeParam("first_seen_after"); ok {
 		f.FirstSeenAfter = after

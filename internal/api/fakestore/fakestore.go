@@ -368,6 +368,15 @@ func (s *Store) ListFindings(_ context.Context, f store.FindingFilter) ([]model.
 			f.Query != "" && !strings.Contains(x.Title+" "+x.AssetKey, f.Query) {
 			continue
 		}
+		if !f.SeenAfter.IsZero() {
+			seen := x.LastSeen
+			if (x.Check == "ext.tetragon" && x.Source == "ingest:tetragon") || (x.Check == "ext.falco" && x.Source == "ingest:falco") {
+				seen, _ = model.RuntimeEventTime(x.Evidence)
+			}
+			if seen.Before(f.SeenAfter) || seen.After(f.SeenUntil) {
+				continue
+			}
+		}
 		if f.GroupKey != nil && findingGroupKey(x, f.GroupBy) != *f.GroupKey ||
 			f.AttentionOnly && (x.Status != model.StatusOpen || !x.Severity.AtLeast(model.SeverityHigh) && !findingKEV(x)) ||
 			!f.FirstSeenAfter.IsZero() && x.FirstSeen.Before(f.FirstSeenAfter) {

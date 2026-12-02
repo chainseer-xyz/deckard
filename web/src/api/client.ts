@@ -219,6 +219,8 @@ export interface FindingsParams {
   group_key?: string;
   attention?: boolean;
   first_seen_after?: string;
+  seen_within?: '1h' | '24h' | '7d';
+  seen_as_of?: string;
   limit?: number;
   offset?: number;
 }

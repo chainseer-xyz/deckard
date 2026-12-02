@@ -202,7 +202,7 @@ export function FindingDrawer({ id, seed, onClose }: { id: number; seed?: Findin
                 <dd className="text-xs">{absTime(f.first_seen)} <span className="text-muted">({relTime(f.first_seen)})</span></dd>
               </div>
               <div>
-                <dt className="text-xs text-muted">Last seen</dt>
+                <dt className="text-xs text-muted">Last reported</dt>
                 <dd className="text-xs">{absTime(f.last_seen)} <span className="text-muted">({relTime(f.last_seen)})</span></dd>
               </div>
               <div>

@@ -72,7 +72,7 @@ export function FindingsTable({
             <th className="th">Check</th>
             <th className="th">Status</th>
             <SortTh label="First seen" k="first_seen" sort={sort} dir={dir} onSort={onSort} />
-            <SortTh label="Last seen" k="last_seen" sort={sort} dir={dir} onSort={onSort} />
+            <SortTh label="Last reported" k="last_seen" sort={sort} dir={dir} onSort={onSort} />
           </tr>
         </thead>
         <tbody>
@@ -103,6 +103,7 @@ export function FindingsTable({
                 {runtime && (
                   <div className="mt-1 text-xs text-muted">
                     Event-only{runtime.policy ? ` · ${runtime.policy}` : ''}
+                    {runtime.lastEvent && <span title={absTime(runtime.lastEvent)}> · Last event {relTime(runtime.lastEvent, now)}</span>}
                   </div>
                 )}
               </td>

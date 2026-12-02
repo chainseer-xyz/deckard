@@ -206,7 +206,7 @@ describe('Findings', () => {
     expect(within(hygiene).queryByText('KEV')).not.toBeInTheDocument();
     expect(within(hygiene).getByText('dns.hygiene')).toBeInTheDocument();
     const heads = screen.getAllByRole('columnheader').map((h) => h.textContent);
-    expect(heads).toEqual(['Severity', 'Finding', 'Asset', 'Zone', 'Check', 'Status', 'First seen', 'Last seen']);
+    expect(heads).toEqual(['Severity', 'Finding', 'Asset', 'Zone', 'Check', 'Status', 'First seen', 'Last reported']);
   });
 
   it('sorts by severity, last seen and first seen from the column headers', async () => {
@@ -221,7 +221,7 @@ describe('Findings', () => {
     expect(screen.getByTestId('location')).toHaveTextContent('dir=asc');
     await waitFor(() => expect(rowTitles()[0]).toBe('example.com has no DMARC record')); // oldest first seen: 40d
     expect(screen.getByRole('columnheader', { name: /First seen/ })).toHaveAttribute('aria-sort', 'ascending');
-    await userEvent.click(screen.getByRole('button', { name: 'Last seen' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Last reported' }));
     expect(screen.getByTestId('location')).toHaveTextContent('sort=last_seen');
   });
 
