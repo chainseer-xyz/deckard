@@ -699,6 +699,14 @@ components:
             type: object
             properties:
               zone: {type: string}
+              feature_facts:
+                type: object
+                description: Independent native feature contributions partitioned by account or zone
+                additionalProperties:
+                  type: object
+                  properties:
+                    zone: {type: string}
+                    attrs: {type: object, additionalProperties: true}
               attrs: {type: object, additionalProperties: true}
         first_seen: {type: string, format: date-time}
         last_seen: {type: string, format: date-time}
