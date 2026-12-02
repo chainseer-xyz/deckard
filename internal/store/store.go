@@ -248,13 +248,14 @@ type AssetSummary struct {
 
 // NotificationQuery pages one notifier's new or changed findings and lease renewals.
 type NotificationQuery struct {
-	Notifier      string
-	Status        model.FindingStatus
-	Floor         model.Severity
-	AfterID       int64
-	Limit         int
-	RefreshBefore time.Time
-	ResolvedSince time.Time
+	ExcludedChecks []string
+	Notifier       string
+	Status         model.FindingStatus
+	Floor          model.Severity
+	AfterID        int64
+	Limit          int
+	RefreshBefore  time.Time
+	ResolvedSince  time.Time
 }
 
 // StatusChange is an operator action on a finding.
@@ -403,8 +404,10 @@ type Store interface {
 	ListFindings(ctx context.Context, f FindingFilter) ([]model.Finding, int, error)
 	// ListNotificationPage selects due findings before loading their evidence.
 	ListNotificationPage(ctx context.Context, q NotificationQuery) ([]model.Finding, error)
+	// ListRetiredNotifications returns previously sent labels whose series must end.
+	ListRetiredNotifications(ctx context.Context, q NotificationQuery) ([]model.Finding, error)
 	// RecordNotifications acknowledges the versions actually sent, after delivery.
-	RecordNotifications(ctx context.Context, notifier string, findings []model.Finding, at time.Time) error
+	RecordNotifications(ctx context.Context, notifier string, findings []model.Finding, at time.Time, active bool) error
 	ListFindingGroups(ctx context.Context, f FindingFilter) ([]FindingGroup, int, error)
 	// ChangeFindingStatus applies an operator action. Expired suppressions are
 	// returned to open by ExpireSuppressions.

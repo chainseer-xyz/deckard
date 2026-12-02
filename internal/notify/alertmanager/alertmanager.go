@@ -143,7 +143,16 @@ func (n *Notifier) SeverityFloor() model.Severity { return n.floor }
 // all (see aboveFloor). It succeeds if every batch was accepted by at least
 // one Alertmanager.
 func (n *Notifier) Notify(ctx context.Context, open []model.Finding, resolved []model.Finding) error {
-	alerts := buildPayload(n.aboveFloor(open), n.aboveFloor(resolved), n.now(), n.resend, n.baseURL)
+	return n.send(ctx, buildPayload(n.aboveFloor(open), n.aboveFloor(resolved), n.now(), n.resend, n.baseURL))
+}
+
+// Withdraw closes the exact labels acknowledged by an earlier delivery, even
+// when current filters would exclude them. It never posts a firing assertion.
+func (n *Notifier) Withdraw(ctx context.Context, previous []model.Finding) error {
+	return n.send(ctx, buildPayload(nil, previous, n.now(), n.resend, n.baseURL))
+}
+
+func (n *Notifier) send(ctx context.Context, alerts []postableAlert) error {
 	var errs []error
 	for start := 0; start < len(alerts); start += batchSize {
 		end := min(start+batchSize, len(alerts))

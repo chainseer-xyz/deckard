@@ -33,11 +33,10 @@ type Dispatcher struct {
 
 	mu    sync.Mutex // serialises Flush
 	since time.Time  // overlap for recent recoveries without a recorded assertion
-
 }
 
 // NewDispatcher builds a Dispatcher. resend is notify.resend; the loop ticks
-// at resend/2 (minimum 1s).
+// at resend/2 bounded to [1s, 1m].
 func NewDispatcher(st store.Store, notifiers []notify.Notifier, resend time.Duration, log *slog.Logger, opts ...Option) *Dispatcher {
 	if log == nil {
 		log = slog.Default()
@@ -55,7 +54,6 @@ func NewDispatcher(st store.Store, notifiers []notify.Notifier, resend time.Dura
 		sup = &Suppressor{}
 	}
 	return &Dispatcher{st: st, notifiers: notifiers, resend: resend, log: log, opts: o, sup: sup, since: o.now().Add(-2 * resend)}
-
 }
 
 func (d *Dispatcher) interval() time.Duration {
@@ -63,7 +61,7 @@ func (d *Dispatcher) interval() time.Duration {
 	if iv < time.Second {
 		iv = time.Second
 	}
-	return min(iv, 2*time.Minute)
+	return min(iv, time.Minute)
 }
 
 // Run flushes immediately and then on every tick until ctx is done.
@@ -125,6 +123,12 @@ func (d *Dispatcher) dispatchNotifier(ctx context.Context, n notify.Notifier, no
 		Notifier: n.Name(), Floor: notifierSeverityFloor(n), Limit: d.opts.batchSize,
 		RefreshBefore: now.Add(-d.resend), ResolvedSince: d.since,
 	}
+	if ex, ok := n.(interface{ ExcludedChecks() []string }); ok {
+		query.ExcludedChecks = ex.ExcludedChecks()
+	}
+	if err := d.withdraw(ctx, n, query, now); err != nil {
+		return err
+	}
 	openQuery, resolvedQuery := query, query
 	openQuery.Status, resolvedQuery.Status = model.StatusOpen, model.StatusResolved
 	openDone, resolvedDone := false, false
@@ -142,14 +146,52 @@ func (d *Dispatcher) dispatchNotifier(ctx context.Context, n notify.Notifier, no
 			continue
 		}
 		nctx, cancel := context.WithTimeout(ctx, d.opts.notifyTimeout)
-		err = safeNotify(nctx, n, open, resolved)
+		err = safeNotify(nctx, n, open, resolved, false)
 		cancel()
 		if err != nil {
 			return fmt.Errorf("notifier %s: %w", n.Name(), err)
 		}
-		if err := d.st.RecordNotifications(ctx, n.Name(), append(open, resolved...), now); err != nil {
-			return fmt.Errorf("notifier %s: record delivery: %w", n.Name(), err)
+		if err := d.record(ctx, n, open, now, true); err != nil {
+			return err
 		}
+		if err := d.record(ctx, n, resolved, now, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *Dispatcher) withdraw(ctx context.Context, n notify.Notifier, q store.NotificationQuery, now time.Time) error {
+	for {
+		rows, err := d.st.ListRetiredNotifications(ctx, q)
+		if err != nil {
+			return fmt.Errorf("notifier %s: list retired alerts: %w", n.Name(), err)
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		nctx, cancel := context.WithTimeout(ctx, d.opts.notifyTimeout)
+		err = safeNotify(nctx, n, nil, rows, true)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("notifier %s: withdraw alerts: %w", n.Name(), err)
+		}
+		if err := d.record(ctx, n, rows, now, false); err != nil {
+			return err
+		}
+		if len(rows) < q.Limit {
+			return nil
+		}
+		q.AfterID = rows[len(rows)-1].ID
+	}
+}
+
+func (d *Dispatcher) record(ctx context.Context, n notify.Notifier, fs []model.Finding, now time.Time, active bool) error {
+	if len(fs) == 0 {
+		return nil
+	}
+	if err := d.st.RecordNotifications(ctx, n.Name(), fs, now, active); err != nil {
+		return fmt.Errorf("notifier %s: record delivery: %w", n.Name(), err)
 	}
 	return nil
 }
@@ -195,11 +237,16 @@ func (d *Dispatcher) dropSuppressed(open []model.Finding, now time.Time) []model
 	return out
 }
 
-func safeNotify(ctx context.Context, n notify.Notifier, open, resolved []model.Finding) (err error) {
+func safeNotify(ctx context.Context, n notify.Notifier, open, resolved []model.Finding, withdraw bool) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("panic: %v", r)
 		}
 	}()
+	if w, ok := n.(interface {
+		Withdraw(context.Context, []model.Finding) error
+	}); withdraw && ok {
+		return w.Withdraw(ctx, resolved)
+	}
 	return n.Notify(ctx, open, resolved)
 }

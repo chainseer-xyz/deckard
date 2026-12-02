@@ -397,10 +397,19 @@ func (s *Store) ListNotificationPage(_ context.Context, q store.NotificationQuer
 	return out[:min(q.Limit, len(out))], nil
 }
 
-func (s *Store) RecordNotifications(_ context.Context, notifier string, fs []model.Finding, at time.Time) error {
+func (s *Store) ListRetiredNotifications(_ context.Context, q store.NotificationQuery) ([]model.Finding, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.Notifications.Record(notifier, fs, at)
+	return s.Notifications.Retired(q, func(id int64) (model.Finding, bool) {
+		f := s.Findings[id]
+		return f, findingAssetVisible(s.Assets[f.AssetID], f)
+	}), nil
+}
+
+func (s *Store) RecordNotifications(_ context.Context, notifier string, fs []model.Finding, at time.Time, active bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Notifications.Record(notifier, fs, at, active)
 	return nil
 }
 

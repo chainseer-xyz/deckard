@@ -63,10 +63,25 @@ func (s *dstore) ListNotificationPage(_ context.Context, q store.NotificationQue
 	return rows[:min(len(rows), q.Limit)], nil
 }
 
-func (s *dstore) RecordNotifications(_ context.Context, notifier string, fs []model.Finding, at time.Time) error {
+func (s *dstore) ListRetiredNotifications(_ context.Context, q store.NotificationQuery) ([]model.Finding, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.history.Record(notifier, fs, at)
+	return s.history.Retired(q, func(id int64) (model.Finding, bool) {
+		for _, group := range [][]model.Finding{s.open, s.resolved} {
+			for _, f := range group {
+				if f.ID == id {
+					return f, true
+				}
+			}
+		}
+		return model.Finding{ID: id}, false
+	}), nil
+}
+
+func (s *dstore) RecordNotifications(_ context.Context, notifier string, fs []model.Finding, at time.Time, active bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.history.Record(notifier, fs, at, active)
 	return nil
 }
 

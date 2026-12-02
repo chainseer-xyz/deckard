@@ -1090,11 +1090,12 @@ severity is later raised above the floor (for example by KEV enrichment) is
 sent from the next notification cycle on.
 
 Deckard polls for new findings, severity changes, reopens and recoveries every
-half `resend`, up to two minutes. PostgreSQL records each receiver's successful
+half `resend`, up to one minute. PostgreSQL records each receiver's successful
 deliveries, so a retry or restart resumes pending work. Unchanged open findings
 renew their Alertmanager alert at the `resend` interval. Each renewal sets
-`endsAt` to two intervals ahead. Changing severity creates a new Alertmanager
-series. The previous severity expires at its last `endsAt`.
+`endsAt` to two intervals ahead. A severity or routing-label change closes the previous alert series before
+opening the new one. Acknowledging or suppressing a finding also withdraws its
+alert on the next poll. The finding keeps its operator-selected status.
 
 Set the Alertmanager route's `repeat_interval` to control reminders to people.
 The example uses 24 hours for routine findings. Its `group_interval` controls
