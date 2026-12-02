@@ -87,8 +87,10 @@ spec:
             failure_stage: {{ $failureStage | quote }}
             {{- if eq $job.type "tetragon" }}
             coverage: "This run has no confirmed 6-minute sensor window. Compare the last successful upload with the next accepted report."
-            {{- end }}
+            diagnostic_command: {{ printf "kubectl -n %s logs -l deckard.io/collector=%s -c scanner --prefix --tail=3" $root.Release.Namespace $job.name | quote }}
+            {{- else }}
             diagnostic_command: {{ printf "kubectl -n %s describe cronjob %s" $root.Release.Namespace $name | quote }}
+            {{- end }}
             runbook_url: "https://github.com/chainseer-xyz/deckard/blob/main/docs/collectors.md#collector-failures"
         {{- end }}
         {{- end }}

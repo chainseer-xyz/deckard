@@ -44,7 +44,7 @@ tests:
               coverage: "This run has no confirmed 6-minute sensor window. Compare the last successful upload with the next accepted report."
               summary: Deckard collector tetragon-events failed
               description: "job (BackoffLimitExceeded). Last upload: 1970-01-01 00:00:10 +0000 UTC. No confirmed 6-minute sensor window for the run at 1970-01-01 00:01:00 +0000 UTC."
-              diagnostic_command: kubectl -n deckard describe cronjob deckard-collect-tetragon-events
+              diagnostic_command: kubectl -n deckard logs -l deckard.io/collector=tetragon-events -c scanner --prefix --tail=3
               runbook_url: https://github.com/chainseer-xyz/deckard/blob/main/docs/collectors.md#collector-failures
 
   - name: one KSM exporter with multiple failure reasons still fires once
@@ -70,7 +70,7 @@ tests:
               coverage: "This run has no confirmed 6-minute sensor window. Compare the last successful upload with the next accepted report."
               summary: Deckard collector tetragon-events failed
               description: "job (BackoffLimitExceeded). Last upload: No successful upload recorded. No confirmed 6-minute sensor window for the run at 1970-01-01 00:01:00 +0000 UTC."
-              diagnostic_command: kubectl -n deckard describe cronjob deckard-collect-tetragon-events
+              diagnostic_command: kubectl -n deckard logs -l deckard.io/collector=tetragon-events -c scanner --prefix --tail=3
               runbook_url: https://github.com/chainseer-xyz/deckard/blob/main/docs/collectors.md#collector-failures
               last_success: "No successful upload recorded"
               failure_stage: "job (BackoffLimitExceeded)"
@@ -295,7 +295,7 @@ tests:
               coverage: "This run has no confirmed 6-minute sensor window. Compare the last successful upload with the next accepted report."
               summary: Deckard collector tetragon-events failed
               description: "No termination reason recorded; inspect logs for this run. Last upload: No successful upload recorded. No confirmed 6-minute sensor window for the run at 1970-01-01 00:01:00 +0000 UTC."
-              diagnostic_command: kubectl -n deckard describe cronjob deckard-collect-tetragon-events
+              diagnostic_command: kubectl -n deckard logs -l deckard.io/collector=tetragon-events -c scanner --prefix --tail=3
               runbook_url: https://github.com/chainseer-xyz/deckard/blob/main/docs/collectors.md#collector-failures
               last_success: "No successful upload recorded"
               failure_stage: "No termination reason recorded; inspect logs for this run"
@@ -344,7 +344,7 @@ tests:
               coverage: "This run has no confirmed 6-minute sensor window. Compare the last successful upload with the next accepted report."
               summary: Deckard collector tetragon-events failed
               description: "No termination reason recorded; inspect logs for this run. Last upload: 1970-01-01 00:00:10 +0000 UTC. No confirmed 6-minute sensor window for the run at 1970-01-01 00:01:00 +0000 UTC."
-              diagnostic_command: kubectl -n deckard describe cronjob deckard-collect-tetragon-events
+              diagnostic_command: kubectl -n deckard logs -l deckard.io/collector=tetragon-events -c scanner --prefix --tail=3
               runbook_url: https://github.com/chainseer-xyz/deckard/blob/main/docs/collectors.md#collector-failures
               last_success: "1970-01-01 00:00:10 +0000 UTC"
               failure_stage: "No termination reason recorded; inspect logs for this run"
@@ -521,7 +521,7 @@ tests:
               coverage: "This run has no confirmed 6-minute sensor window. Compare the last successful upload with the next accepted report."
               summary: Deckard collector tetragon-events failed
               description: "ingest (Error), scanner (OOMKilled). Last upload: No successful upload recorded. No confirmed 6-minute sensor window for the run at 1970-01-01 00:01:00 +0000 UTC."
-              diagnostic_command: kubectl -n deckard describe cronjob deckard-collect-tetragon-events
+              diagnostic_command: kubectl -n deckard logs -l deckard.io/collector=tetragon-events -c scanner --prefix --tail=3
               runbook_url: https://github.com/chainseer-xyz/deckard/blob/main/docs/collectors.md#collector-failures
               last_success: "No successful upload recorded"
               failure_stage: "ingest (Error), scanner (OOMKilled)"

@@ -89,8 +89,11 @@ only proves that the service can reach its database; it does not prove collectio
 Check the alert's `failure_stage`, `last_success`, and `coverage` annotations.
 Deckard uses Kubernetes termination reasons for scanner and ingest containers.
 It reports the Job reason when container details are unavailable.
-Use `diagnostic_command` to find the affected run. Read logs for the indicated
-stage, or use the run timestamp to find retained logs after Pods expire.
+For Tetragon, `diagnostic_command` reads the scanner logs for each retained Pod.
+Match the Pod to the failed run. A log request marked `notfound` means the API
+could no longer find its target. A `transport` error means the request failed
+without a more specific classification. If the ingest stage failed, use
+`-c ingest`. Use the run timestamp to find retained logs after Pods expire.
 The Grafana dashboard tracks scan age, collector failures, notification failures,
 container restarts, and source warnings separately. Sources & Scans identifies
 which source operation reported incomplete coverage.
