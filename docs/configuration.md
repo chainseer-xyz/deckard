@@ -1083,10 +1083,11 @@ notify:
 | `notify.alertmanager.min_severity` | `info` | Lowest severity that opens an alert. When a finding drops below the threshold, Deckard closes its previous alert. Findings below the threshold remain visible in the UI, API and `deckard_findings_open`. |
 | `notify.alertmanager.exclude_checks` | `[]` | Exact check IDs to omit from this notifier at every severity. |
 
-When you add a check to `exclude_checks`, Deckard closes any alert it previously
-delivered for that check on its next notification cycle, using the original
-labels. It skips new alerts and recovery notices for excluded findings without
-a previous delivery. Remove the check to send eligible open findings again.
+When you add a check to `exclude_checks`, Deckard closes each alert with a
+delivery receipt on its next notification cycle, using the recorded labels.
+Alerts sent by older versions without delivery receipts expire at their existing
+`endsAt`. Deckard skips new alerts and recovery notices for excluded findings
+without a previous delivery. Remove the check to send eligible open findings again.
 Findings remain visible in the UI, API and metrics. Other notifiers and
 Prometheus collector health alerts keep their own routing.
 
