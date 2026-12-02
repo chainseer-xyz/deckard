@@ -9,10 +9,11 @@ import { FindingsTable } from '../components/FindingsTable';
 import { Card, ErrorBox, Loading, PageHeader, Pagination } from '../components/ui';
 import {
   PAGE_SIZE,
+  SEEN_WINDOWS,
   parseFilter,
   toSearchParams,
 } from '../lib/findingsFilter';
-import type { FindingsFilter, SortKey } from '../lib/findingsFilter';
+import type { FindingsFilter, SeenWindow, SortKey } from '../lib/findingsFilter';
 import { titleCase } from '../lib/format';
 import { GROUP_BYS } from '../lib/triage';
 import type { GroupBy } from '../lib/triage';
@@ -114,6 +115,15 @@ export default function Findings() {
           <div>
             <label htmlFor="f-zone" className="mb-1 block text-xs text-muted">Zone</label>
             <input id="f-zone" className="input w-40" defaultValue={filter.zone} key={filter.zone} onBlur={(e) => e.target.value !== filter.zone && update({ zone: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter') update({ zone: e.currentTarget.value }); }} />
+          </div>
+          <div>
+            <label htmlFor="f-seen" className="mb-1 block text-xs text-muted">Last seen</label>
+            <select id="f-seen" className="input" value={filter.seenWithin ?? ''}
+              title="Uses sensor event time for runtime findings and last reported time for other findings."
+              onChange={(e) => update({ seenWithin: (e.target.value || undefined) as SeenWindow | undefined })}>
+              <option value="">All time</option>
+              {Object.entries(SEEN_WINDOWS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
           </div>
           <div>
             <label htmlFor="f-group" className="mb-1 block text-xs text-muted">Group by</label>

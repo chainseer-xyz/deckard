@@ -225,6 +225,8 @@ type FindingFilter struct {
 	GroupKey       *string        // nil means no group filter; an empty zone is valid
 	AttentionOnly  bool
 	FirstSeenAfter time.Time
+	SeenAfter      time.Time // runtime event time, or last_seen for other findings
+	SeenUntil      time.Time
 	Check          string
 	Zone           string
 	Source         string

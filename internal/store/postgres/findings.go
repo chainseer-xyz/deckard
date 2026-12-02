@@ -318,6 +318,9 @@ func findingWhere(f store.FindingFilter) where {
 	if f.AttentionOnly {
 		w.add("f.status = 'open' AND (f.severity_rank >= 3 OR " + findingKEV + ")")
 	}
+	if !f.SeenAfter.IsZero() {
+		w.add("deckard_finding_seen_at(f.check_name, f.source, f.last_seen, f.evidence) BETWEEN ? AND ?", f.SeenAfter, f.SeenUntil)
+	}
 	if !f.FirstSeenAfter.IsZero() {
 		w.add("f.first_seen >= ?", f.FirstSeenAfter)
 	}

@@ -35,7 +35,7 @@ func TestCompletePagedFindingQueries(t *testing.T) {
 	if page.Total != 1 || !eq(ids(page), []int{6005}) {
 		t.Fatalf("empty-zone members: %+v", page)
 	}
-	for _, query := range []string{"sort=title", "direction=sideways", "group_by=severity", "group_key=x", "severity=urgent", "first_seen_after=no", "attention=maybe", "sort=count", "group_by=zone&group_key=x&sort=count"} {
+	for _, query := range []string{"sort=title", "direction=sideways", "group_by=severity", "group_key=x", "severity=urgent", "first_seen_after=no", "seen_within=30d", "seen_as_of=2026-11-01T00:00:00Z", "seen_within=1h&seen_as_of=invalid", "attention=maybe", "sort=count", "group_by=zone&group_key=x&sort=count"} {
 		if r := e.get("/api/v1/findings?" + query); r.Code != 400 {
 			t.Errorf("invalid query %q returned %d", query, r.Code)
 		}
