@@ -137,13 +137,19 @@ func (n *Notifier) Name() string { return "alertmanager" }
 // SeverityFloor reports the lowest finding severity this notifier accepts.
 func (n *Notifier) SeverityFloor() model.Severity { return n.floor }
 
-// Notify re-asserts every open finding and reports the resolved ones. It is
-// idempotent: each call is a full re-assert. Findings not in StatusOpen are
-// never sent as open, and findings below the severity floor are not sent at
-// all (see aboveFloor). It succeeds if every batch was accepted by at least
-// one Alertmanager.
+// Notify sends the supplied assertions and recoveries at or above the severity
+// floor. It succeeds when at least one Alertmanager accepts each batch.
 func (n *Notifier) Notify(ctx context.Context, open []model.Finding, resolved []model.Finding) error {
-	alerts := buildPayload(n.aboveFloor(open), n.aboveFloor(resolved), n.now(), n.resend, n.baseURL)
+	return n.send(ctx, buildPayload(n.aboveFloor(open), n.aboveFloor(resolved), n.now(), n.resend, n.baseURL))
+}
+
+// Withdraw closes the exact labels acknowledged by an earlier delivery, even
+// when current filters would exclude them. It never posts a firing assertion.
+func (n *Notifier) Withdraw(ctx context.Context, previous []model.Finding) error {
+	return n.send(ctx, buildPayload(nil, previous, n.now(), n.resend, n.baseURL))
+}
+
+func (n *Notifier) send(ctx context.Context, alerts []postableAlert) error {
 	var errs []error
 	for start := 0; start < len(alerts); start += batchSize {
 		end := min(start+batchSize, len(alerts))
@@ -157,15 +163,8 @@ func (n *Notifier) Notify(ctx context.Context, open []model.Finding, resolved []
 	return errors.Join(errs...)
 }
 
-// aboveFloor drops findings below notify.alertmanager.min_severity. The same
-// rule applies to resolution notices, by the finding's current severity:
-// severity is an alert label, so a notice only ever closes the alert series
-// asserted with that same severity, which was sent exactly when that severity
-// was at or above the floor. A notice for a finding that was never sent is
-// therefore never sent either, and one for a finding at or above the floor
-// always is. An open finding whose severity drops below the floor stops being
-// re-asserted and Alertmanager expires it at endsAt. The default floor (info)
-// filters nothing, not even unknown severities.
+// aboveFloor filters current findings. Withdraw uses the labels of a previously
+// accepted alert to close it when a status, label or filter changes.
 func (n *Notifier) aboveFloor(fs []model.Finding) []model.Finding {
 	if n.floor.Rank() <= model.SeverityInfo.Rank() {
 		return fs

@@ -89,8 +89,8 @@ func TestFlushBatchesOpenAndSendsResolvedOnlyInFirstChunk(t *testing.T) {
 	if err := d.Flush(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(n.res[3]) != 0 {
-		t.Fatalf("resolved resent after success: %v", n.res[3])
+	if n.calls() != 3 {
+		t.Fatalf("unchanged finding was sent again: %d calls", n.calls())
 	}
 }
 
