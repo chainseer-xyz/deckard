@@ -73,6 +73,32 @@ func postKubescapeFixture(t *testing.T, file, endpoint string, extra ...string) 
 	return runI(t, append(args, extra...)...)
 }
 
+func TestDelayedKubescapeUploadRetainsScanTime(t *testing.T) {
+	file := filepath.Join("..", "..", "internal", "ingest", "kubescape", "testdata", "results.json")
+	startFile := filepath.Join(t.TempDir(), "observed-at")
+	const start = "2026-10-03T06:55:12Z"
+	if err := os.WriteFile(startFile, []byte(start+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"saved report", nil, kubescapeBatchTime},
+		{"scheduled collector", []string{"--observed-at-file", startFile}, start},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{"--tool", "kubescape", "--scope", kubescapeBatchScope, "--file", file, "--incomplete", "--dry-run"}
+			code, output, errs := runI(t, append(args, tc.args...)...)
+			var request ingest.Request
+			if code != 0 || json.Unmarshal([]byte(output), &request) != nil || request.ObservedAt == nil || request.ObservedAt.Format(time.RFC3339) != tc.want {
+				t.Fatalf("unexpected upload time %v, code %d: %s", request.ObservedAt, code, errs)
+			}
+		})
+	}
+}
+
 func TestKubescapeIncompleteBatchesThroughHTTP(t *testing.T) {
 	for _, tc := range []struct {
 		name        string

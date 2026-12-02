@@ -144,6 +144,8 @@ rbac:
   create: true
   # Optional reads for config.sources[].topology. Does not enable collection.
   topology: false
+  # Opt-in metadata GETs for admin resource_deleted verification; no scanning.
+  resourceDeletion: false
 
 service:
   type: ClusterIP

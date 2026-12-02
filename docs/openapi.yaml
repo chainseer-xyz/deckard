@@ -333,19 +333,30 @@ paths:
         '413': {$ref: '#/components/responses/Error'}
   /api/v1/findings/{id}/resolve:
     post:
-      summary: Resolve an investigated runtime incident
-      description: Only ext.falco and ext.tetragon incidents support manual resolution. A nonempty investigation note is required and retained. Event silence never resolves an incident.
+      summary: Resolve an investigated runtime incident or verify a deleted Kubescape resource
+      description: Runtime incidents retain their existing manual resolution. For ext.kubescape only, reason=resource_deleted verifies an exact configured Kubernetes cluster and object NotFound; it defaults to dry-run. Operator authentication, note, fingerprint and expected_last_seen are required. Synthetic RBAC chains, existing objects, missing namespaces/API kinds and verification failures are refused. Older reports cannot reopen explicitly deleted findings.
       parameters:
         - $ref: '#/components/parameters/ID'
       requestBody:
         $ref: '#/components/requestBodies/FindingAction'
       responses:
         '200':
-          description: Updated runtime incident
+          description: Updated runtime incident, or a resource-deletion verification result
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/Finding'}
+              schema:
+                oneOf:
+                  - {$ref: '#/components/schemas/Finding'}
+                  - type: object
+                    required: [dry_run, reason, finding, proof]
+                    properties:
+                      dry_run: {type: boolean}
+                      reason: {type: string, enum: [resource_deleted]}
+                      finding: {$ref: '#/components/schemas/Finding'}
+                      proof: {type: object, additionalProperties: true}
         '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '501': {$ref: '#/components/responses/Error'}
         '409': {$ref: '#/components/responses/Error'}
   /api/v1/sources:
     get:
@@ -902,6 +913,10 @@ components:
       type: object
       additionalProperties: false
       properties:
+        reason: {type: string, enum: [resource_deleted], description: Only valid on resolve}
+        dry_run: {type: boolean, default: true, description: Resource-deleted mode only}
+        fingerprint: {type: string, description: Exact finding fingerprint for resource-deleted mode}
+        expected_last_seen: {type: string, format: date-time, description: Compare-and-set version for resource-deleted mode}
         note: {type: string, maxLength: 2000}
         until: {type: string, format: date-time, nullable: true, description: Must be in the future; only for acknowledge and suppress}
     Stats:

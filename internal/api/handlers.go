@@ -485,8 +485,12 @@ func (s *Server) changes(w http.ResponseWriter, r *http.Request) {
 // ---- operator actions ----
 
 type actionRequest struct {
-	Note  string     `json:"note"`
-	Until *time.Time `json:"until"`
+	Reason      string     `json:"reason,omitempty"`
+	DryRun      *bool      `json:"dry_run,omitempty"`
+	Fingerprint string     `json:"fingerprint,omitempty"`
+	LastSeen    *time.Time `json:"expected_last_seen,omitempty"`
+	Note        string     `json:"note"`
+	Until       *time.Time `json:"until"`
 }
 
 const maxNote = 2000
@@ -529,6 +533,14 @@ func (s *Server) findingAction(action string) http.HandlerFunc {
 			return
 		case req.Until != nil && !req.Until.After(s.clock.Now()):
 			writeError(w, http.StatusBadRequest, "invalid_body", "until must be in the future")
+			return
+		}
+		if req.Reason != "" || req.DryRun != nil || req.Fingerprint != "" || req.LastSeen != nil {
+			if action != "resolve" || req.Reason != "resource_deleted" {
+				writeError(w, 400, "invalid_body", "resource_deleted options require resolve mode")
+				return
+			}
+			s.resolveResourceDeleted(w, r, id, req)
 			return
 		}
 		ctx := r.Context()

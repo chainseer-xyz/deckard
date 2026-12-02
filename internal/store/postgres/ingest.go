@@ -131,7 +131,7 @@ func ingestTx(ctx context.Context, tx pgx.Tx, in store.IngestInput, res *store.I
 		})
 	}
 	rr, cnt, err := reconcileTx(ctx, tx, reconcileSet{
-		check: in.Check, existing: existing, items: items, partial: !complete,
+		check: in.Check, existing: existing, items: items, partial: !complete, observedAt: in.ObservedAt,
 		resolveAfter: in.ResolveAfter, now: in.Now, ingestScope: in.Scope, source: in.Source,
 	})
 	if err != nil {
