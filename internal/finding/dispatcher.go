@@ -105,6 +105,9 @@ func (d *Dispatcher) Run(ctx context.Context) {
 	defer tk.Stop()
 	for {
 		if err := d.Flush(ctx); err != nil && ctx.Err() == nil {
+			if d.opts.onDispatchFailure != nil {
+				d.opts.onDispatchFailure()
+			}
 			d.log.Warn("finding: notification cycle had failures", "err", err)
 		}
 		select {

@@ -18,6 +18,31 @@ spec:
         {{- range $job := $collectors.jobs }}
         {{- if ne (toString $job.enabled) "false" }}
         {{- $name := include "deckard.collectorName" (dict "root" $root "job" $job) }}
+        # Only retain the container and a known Kubernetes termination reason.
+        # The value identifies the specific run, including after its Pod expires.
+        - record: deckard_collector_failed_stage_job_created_timestamp
+          labels: {namespace: {{ $root.Release.Namespace | quote }}, collector: {{ $job.name | quote }}}
+          expr: >-
+            max by(container,reason) (
+              max by(namespace,pod,container,reason) (
+                kube_pod_init_container_status_terminated_reason{namespace={{ $root.Release.Namespace | quote }},container="scanner",reason=~"Error|OOMKilled|ContainerCannotRun|StartError|DeadlineExceeded"} == 1
+                or kube_pod_container_status_terminated_reason{namespace={{ $root.Release.Namespace | quote }},container="ingest",reason=~"Error|OOMKilled|ContainerCannotRun|StartError|DeadlineExceeded"} == 1
+              )
+              * on(namespace,pod) group_left(job_name)
+                max by(namespace,pod,job_name) (label_replace(kube_pod_owner{namespace={{ $root.Release.Namespace | quote }},owner_kind="Job"} == 1, "job_name", "$1", "owner_name", "(.+)"))
+              * on(namespace,job_name) group_left()
+                (max by(namespace,job_name) (kube_job_created{namespace={{ $root.Release.Namespace | quote }}})
+                and on(namespace,job_name) max by(namespace,job_name) (kube_job_owner{namespace={{ $root.Release.Namespace | quote }},owner_kind="CronJob",owner_name={{ $name | quote }}} == 1))
+            )
+        - record: deckard_collector_failed_stage_job_created_timestamp
+          labels: {namespace: {{ $root.Release.Namespace | quote }}, collector: {{ $job.name | quote }}, container: job}
+          expr: >-
+            max by(reason) (
+              max by(namespace,job_name,reason) (kube_job_status_failed{namespace={{ $root.Release.Namespace | quote }},reason=~"BackoffLimitExceeded|DeadlineExceeded|PodFailurePolicy|FailedIndexes|MaxFailedIndexesExceeded"} > bool 0)
+              * on(namespace,job_name) group_left()
+                (max by(namespace,job_name) (kube_job_created{namespace={{ $root.Release.Namespace | quote }}})
+                and on(namespace,job_name) max by(namespace,job_name) (kube_job_owner{namespace={{ $root.Release.Namespace | quote }},owner_kind="CronJob",owner_name={{ $name | quote }}} == 1))
+            ) > 0
         - alert: DeckardCollectorStale
           # Job success includes a successful Deckard ingest. A failed scanner,
           # report guard or upload cannot advance this heartbeat. Requires KSM.
@@ -33,6 +58,8 @@ spec:
             description: {{ printf "No accepted upload for {{ $value | humanizeDuration }}. Schedule: %s. Check scanner logs, then ingest logs." $job.schedule | quote }}
             diagnostic_command: {{ printf "kubectl -n %s describe cronjob %s" $root.Release.Namespace $name | quote }}
             runbook_url: "https://github.com/chainseer-xyz/deckard/blob/main/docs/collectors.md#collector-failures"
+        {{- $lastUpload := printf "{{ with query %q }}{{ . | first | value | humanizeTimestamp }}{{ else }}No successful upload recorded{{ end }}" (printf "max(kube_cronjob_status_last_successful_time{namespace=%q,cronjob=%q}) > 0" $root.Release.Namespace $name) -}}
+        {{- $failureStage := printf "{{ with query (printf %q $value) }}{{ range $i, $sample := . | sortByLabel \"reason\" | sortByLabel \"container\" }}{{ if $i }}, {{ end }}{{ $sample.Labels.container }} ({{ $sample.Labels.reason }}){{ end }}{{ else }}No termination reason recorded; inspect logs for this run{{ end }}" (printf "max_over_time(deckard_collector_failed_stage_job_created_timestamp{namespace=%q,collector=%q}[24h]) == %%.0f" $root.Release.Namespace $job.name) }}
         - alert: DeckardCollectorFailed
           # KSM emits one failed series per reason, including zero-valued
           # reasons. Deduplicate reasons and scrape replicas before joining.
@@ -52,7 +79,15 @@ spec:
           labels: {severity: warning, namespace: {{ $root.Release.Namespace | quote }}, collector: {{ $job.name | quote }}}
           annotations:
             summary: {{ printf "Deckard collector %s failed" $job.name | quote }}
-            description: {{ printf "Run at {{ $value | humanizeTimestamp }} has no accepted upload. Schedule: %s. Check scanner logs, then ingest logs." $job.schedule | quote }}
+            description: >-
+              {{ $failureStage }}. Last upload: {{ $lastUpload }}.
+              {{ if eq $job.type "tetragon" }}No confirmed 6-minute sensor window for{{ else }}No accepted report for{{ end }}
+              the run at {{ "{{ $value | humanizeTimestamp }}" }}.
+            last_success: {{ $lastUpload | quote }}
+            failure_stage: {{ $failureStage | quote }}
+            {{- if eq $job.type "tetragon" }}
+            coverage: "This run has no confirmed 6-minute sensor window. Compare the last successful upload with the next accepted report."
+            {{- end }}
             diagnostic_command: {{ printf "kubectl -n %s describe cronjob %s" $root.Release.Namespace $name | quote }}
             runbook_url: "https://github.com/chainseer-xyz/deckard/blob/main/docs/collectors.md#collector-failures"
         {{- end }}

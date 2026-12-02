@@ -86,10 +86,14 @@ incomplete, so these jobs cannot resolve findings through absence.
 
 Check collection, upload and report freshness separately. Application readiness
 only proves that the service can reach its database; it does not prove collection.
-Check the CronJob with the alert's `diagnostic_command`. Inspect the run's
-`scanner` logs first. If scanning succeeded, inspect its `ingest` logs and validate
-the delivery receipt. If Pods have expired, use the run timestamp to query retained
-collector logs.
+Check the alert's `failure_stage`, `last_success`, and `coverage` annotations.
+Deckard uses Kubernetes termination reasons for scanner and ingest containers.
+It reports the Job reason when container details are unavailable.
+Use `diagnostic_command` to find the affected run. Read logs for the indicated
+stage, or use the run timestamp to find retained logs after Pods expire.
+The Grafana dashboard tracks scan age, collector failures, notification failures,
+container restarts, and source warnings separately. Sources & Scans identifies
+which source operation reported incomplete coverage.
 
 A report must be accepted, not merely return HTTP `200`.
 

@@ -298,8 +298,10 @@ func TestRunTicksUntilCancelled(t *testing.T) {
 	n := &fnotifier{name: "n"}
 	ft := &fticker{c: make(chan time.Time)}
 	var gotInterval time.Duration
+	failed := make(chan struct{}, 1)
 	d := finding.NewDispatcher(st, notifyN{n}.list(), 10*time.Second, quiet,
-		finding.WithTicker(func(iv time.Duration) finding.Ticker { gotInterval = iv; return ft }))
+		finding.WithTicker(func(iv time.Duration) finding.Ticker { gotInterval = iv; return ft }),
+		finding.WithDispatchFailure(func() { failed <- struct{}{} }))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { d.Run(ctx); close(done) }()
@@ -315,7 +317,13 @@ func TestRunTicksUntilCancelled(t *testing.T) {
 		}
 	}
 	waitCalls(1) // immediate flush
+	n.setFail(true)
 	ft.c <- epoch
+	select {
+	case <-failed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("failed dispatch cycle went unreported")
+	}
 	waitCalls(2)
 	cancel()
 	<-done

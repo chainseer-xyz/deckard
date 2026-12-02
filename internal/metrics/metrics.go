@@ -43,24 +43,26 @@ func (Nop) JobsReclaimed(string, int)                        {}
 type StateSource interface {
 	Stats(ctx context.Context) (store.Stats, error)
 	ListSyncs(ctx context.Context) ([]store.SyncStatus, error)
+	LastCleanScan(context.Context) (time.Time, error)
 }
 
 // Metrics owns the registry and implements Recorder.
 type Metrics struct {
 	reg *prometheus.Registry
 
-	scanDuration  *prometheus.HistogramVec
-	scanErrors    *prometheus.CounterVec
-	checksRun     *prometheus.CounterVec
-	checksSkipped *prometheus.CounterVec
-	scopeRefusals *prometheus.CounterVec
-	heartbeats    *prometheus.CounterVec
-	syncDuration  *prometheus.HistogramVec
-	queueDepth    *prometheus.GaugeVec
-	invChanges    *prometheus.CounterVec
-	reclaimed     *prometheus.CounterVec
-	collectErrors prometheus.Counter
-	ref           *refdataMetrics
+	scanDuration     *prometheus.HistogramVec
+	scanErrors       *prometheus.CounterVec
+	checksRun        *prometheus.CounterVec
+	checksSkipped    *prometheus.CounterVec
+	scopeRefusals    *prometheus.CounterVec
+	heartbeats       *prometheus.CounterVec
+	syncDuration     *prometheus.HistogramVec
+	queueDepth       *prometheus.GaugeVec
+	invChanges       *prometheus.CounterVec
+	reclaimed        *prometheus.CounterVec
+	collectErrors    prometheus.Counter
+	dispatchFailures prometheus.Counter
+	ref              *refdataMetrics
 
 	templateUpdates *prometheus.CounterVec
 	newTemplates    prometheus.Counter
@@ -134,6 +136,9 @@ func New(version, commit string) *Metrics {
 	m.reclaimed = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "deckard_jobs_reclaimed_total", Help: "Running jobs moved back to retryable (or finalized, like River's rescuer) because the instance running them stopped heartbeating: an instance died without a graceful stop.",
 	}, []string{"kind"})
+	m.dispatchFailures = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "deckard_notification_dispatch_failures_total", Help: "Failed scheduled finding notification cycles.",
+	})
 	m.collectErrors = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "deckard_metrics_collect_errors_total", Help: "Failed refreshes of store-backed gauges.",
 	})
@@ -146,7 +151,7 @@ func New(version, commit string) *Metrics {
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		m.scanDuration, m.scanErrors, m.checksRun, m.checksSkipped, m.scopeRefusals, m.heartbeats, m.syncDuration,
-		m.queueDepth, m.invChanges, m.reclaimed, m.collectErrors, build,
+		m.queueDepth, m.invChanges, m.reclaimed, m.collectErrors, m.dispatchFailures, build,
 		m.nucleiDuration, m.nucleiTargets, m.nucleiErrors, m.nucleiSource, m.nucleiLastTry, m.nucleiLastClean,
 		m.ref.entries, m.ref.total, m.ref,
 		m.vi.refresh, m.vi.kevOpen, m.vi,
@@ -194,6 +199,9 @@ func (m *Metrics) Registry() *prometheus.Registry { return m.reg }
 func (m *Metrics) RegisterState(src StateSource, ttl time.Duration) {
 	m.reg.MustRegister(NewCollector(src, ttl, m.collectErrors))
 }
+
+// DispatchFailure records one failed scheduled flush, regardless of batch count.
+func (m *Metrics) DispatchFailure() { m.dispatchFailures.Inc() }
 
 // ObserveScan records one check execution.
 func (m *Metrics) ObserveScan(check, tier string, d time.Duration, err error) {
@@ -256,9 +264,11 @@ func (m *Metrics) JobsReclaimed(kind string, n int) {
 }
 
 var (
-	descAssets = prometheus.NewDesc("deckard_assets", "Inventory assets by kind, source and scope.", []string{"kind", "source", "scope"}, nil)
-	descOpen   = prometheus.NewDesc("deckard_findings_open", "Open findings by severity and check.", []string{"severity", "check"}, nil)
-	descLastOK = prometheus.NewDesc("deckard_source_last_success_timestamp", "Unix time of the last successful sync per source.", []string{"source"}, nil)
+	descAssets      = prometheus.NewDesc("deckard_assets", "Inventory assets by kind, source and scope.", []string{"kind", "source", "scope"}, nil)
+	descOpen        = prometheus.NewDesc("deckard_findings_open", "Open findings by severity and check.", []string{"severity", "check"}, nil)
+	descCleanScan   = prometheus.NewDesc("deckard_scan_last_success_timestamp", "Completion time of the most recently started successful stored scan.", nil, nil)
+	descSyncWarning = prometheus.NewDesc("deckard_source_sync_warning", "One when the latest source sync recorded a coverage warning.", []string{"source"}, nil)
+	descLastOK      = prometheus.NewDesc("deckard_source_last_success_timestamp", "Unix time of the last successful sync per source.", []string{"source"}, nil)
 )
 
 // Collector emits store-backed gauges, refreshing at most once per ttl.
@@ -268,11 +278,16 @@ type Collector struct {
 	errs prometheus.Counter
 	now  func() time.Time
 
-	mu     sync.Mutex
-	at     time.Time
-	stats  store.Stats
-	syncs  []store.SyncStatus
-	loaded bool
+	mu       sync.Mutex
+	at       time.Time
+	snapshot collectorSnapshot
+	loaded   bool
+}
+
+type collectorSnapshot struct {
+	stats    store.Stats
+	syncs    []store.SyncStatus
+	lastScan time.Time
 }
 
 // NewCollector builds the scrape-time collector. errs may be nil.
@@ -285,39 +300,50 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- descAssets
 	ch <- descOpen
 	ch <- descLastOK
+	ch <- descSyncWarning
+	ch <- descCleanScan
 }
 
-func (c *Collector) refresh() (store.Stats, []store.SyncStatus, bool) {
+func (c *Collector) refresh() (collectorSnapshot, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.loaded && c.now().Sub(c.at) < c.ttl {
-		return c.stats, c.syncs, true
+		return c.snapshot, true
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	st, err := c.src.Stats(ctx)
+	var next collectorSnapshot
+	var err error
+	next.stats, err = c.src.Stats(ctx)
 	if err == nil {
-		var sy []store.SyncStatus
-		if sy, err = c.src.ListSyncs(ctx); err == nil {
-			c.stats, c.syncs, c.at, c.loaded = st, sy, c.now(), true
-		}
+		next.syncs, err = c.src.ListSyncs(ctx)
+	}
+	if err == nil {
+		next.lastScan, err = c.src.LastCleanScan(ctx)
+	}
+	if err == nil {
+		c.snapshot, c.at, c.loaded = next, c.now(), true
 	}
 	if err != nil && c.errs != nil {
 		c.errs.Inc()
 	}
 	// On failure serve the last good snapshot (if any) rather than nothing.
-	return c.stats, c.syncs, c.loaded
+	return c.snapshot, c.loaded
 }
 
 // Collect implements prometheus.Collector. store.Stats carries separate
 // marginals per dimension, so each deckard_assets / deckard_findings_open series
 // sets one label and "all" on the others; sum over a single dimension.
 func (c *Collector) Collect(ch chan<- prometheus.Metric) {
-	st, syncs, ok := c.refresh()
+	snapshot, ok := c.refresh()
 	if !ok {
 		return
 	}
 	g := prometheus.GaugeValue
+	st := snapshot.stats
+	if !snapshot.lastScan.IsZero() {
+		ch <- prometheus.MustNewConstMetric(descCleanScan, g, float64(snapshot.lastScan.Unix()))
+	}
 	for k, v := range st.AssetsByKind {
 		ch <- prometheus.MustNewConstMetric(descAssets, g, float64(v), k, "all", "all")
 	}
@@ -333,7 +359,12 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	for k, v := range st.FindingsByCheck {
 		ch <- prometheus.MustNewConstMetric(descOpen, g, float64(v), "all", k)
 	}
-	for _, s := range syncs {
+	for _, s := range snapshot.syncs {
+		warning := float64(0)
+		if s.Warning != "" {
+			warning = 1
+		}
+		ch <- prometheus.MustNewConstMetric(descSyncWarning, g, warning, s.Source)
 		if s.LastOK.IsZero() {
 			continue
 		}
