@@ -10,6 +10,7 @@ import (
 
 	"github.com/chainseer-xyz/deckard/internal/api/fakestore"
 	"github.com/chainseer-xyz/deckard/internal/finding"
+	"github.com/chainseer-xyz/deckard/internal/metrics"
 	"github.com/chainseer-xyz/deckard/internal/model"
 	"github.com/chainseer-xyz/deckard/internal/notify"
 	"github.com/chainseer-xyz/deckard/internal/store"
@@ -360,8 +361,14 @@ func TestRunTicksUntilCancelled(t *testing.T) {
 	n := &fnotifier{name: "n"}
 	ft := &fticker{c: make(chan time.Time)}
 	var gotInterval time.Duration
+	failed := make(chan struct{}, 1)
+	meter := metrics.New("test", "test")
 	d := finding.NewDispatcher(st, notifyN{n}.list(), 10*time.Second, quiet,
-		finding.WithTicker(func(iv time.Duration) finding.Ticker { gotInterval = iv; return ft }))
+		finding.WithTicker(func(iv time.Duration) finding.Ticker { gotInterval = iv; return ft }),
+		finding.WithDispatchFailure(func() {
+			meter.DispatchFailure()
+			failed <- struct{}{}
+		}))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { d.Run(ctx); close(done) }()
@@ -377,16 +384,32 @@ func TestRunTicksUntilCancelled(t *testing.T) {
 		}
 	}
 	waitCalls(1) // immediate flush
+	n.setFail(true)
 	st.mu.Lock()
 	st.open = append(st.open, model.Finding{ID: 2})
 	st.mu.Unlock()
 	ft.c <- epoch
+	select {
+	case <-failed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("failed dispatch cycle went unreported")
+	}
 	waitCalls(2)
 	cancel()
 	<-done
 	if !ft.stopped || gotInterval != 5*time.Second {
 		t.Fatalf("stopped=%v interval=%v", ft.stopped, gotInterval)
 	}
+	families, err := meter.Registry().Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range families {
+		if family.GetName() == "deckard_notification_dispatch_failures_total" && family.GetMetric()[0].GetCounter().GetValue() == 1 {
+			return
+		}
+	}
+	t.Fatal("expected one failed dispatch cycle in the metrics registry")
 }
 
 func TestRunIntervalMinimumAndRealTicker(t *testing.T) {

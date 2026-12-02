@@ -129,8 +129,9 @@ func TestStateCollector(t *testing.T) {
 		FindingsBySev:   map[string]int{"high": 2},
 		FindingsByCheck: map[string]int{"tls.cert": 2},
 	}
+	fs.Scans = []store.ScanRun{{StartedAt: time.Unix(1700000000, 0), DurationMS: 2000}, {StartedAt: time.Unix(1700000010, 0), Error: "unavailable"}}
 	fs.Syncs = []store.SyncStatus{
-		{Source: "prod-cf", LastOK: time.Unix(1700000000, 0)},
+		{Source: "prod-cf", LastOK: time.Unix(1700000000, 0), Warning: "partial discovery"},
 		{Source: "never", Error: "x"}, // no success -> no series
 	}
 	m := metrics.New("dev", "none")
@@ -144,12 +145,14 @@ func TestStateCollector(t *testing.T) {
 		`deckard_findings_open{check="all",severity="high"} 2`,
 		`deckard_findings_open{check="tls.cert",severity="all"} 2`,
 		`deckard_source_last_success_timestamp{source="prod-cf"} 1.7e+09`,
+		`deckard_source_sync_warning{source="prod-cf"} 1`,
+		`deckard_scan_last_success_timestamp 1.700000002e+09`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in scrape:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, `source="never"`) {
+	if strings.Contains(out, `deckard_source_last_success_timestamp{source="never"}`) {
 		t.Error("source without success must not emit last_success")
 	}
 	// Cached: a second scrape within ttl must not hit the store again.

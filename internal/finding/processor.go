@@ -35,6 +35,8 @@ type options struct {
 	intel          vulnintel.Intel
 	intelPolicy    IntelPolicy
 	intelPolicySet bool
+
+	onDispatchFailure func()
 }
 
 // Option configures a Processor or Dispatcher (options that do not apply to
@@ -69,6 +71,9 @@ func WithTicker(f func(d time.Duration) Ticker) Option { return func(o *options)
 func WithIgnoreKeys(byCheck map[string][]string) Option {
 	return func(o *options) { o.ignore = byCheck }
 }
+
+// WithDispatchFailure records a failed scheduled delivery cycle.
+func WithDispatchFailure(f func()) Option { return func(o *options) { o.onDispatchFailure = f } }
 
 // WithNotifyTimeout bounds each notifier call (default 30s).
 func WithNotifyTimeout(d time.Duration) Option { return func(o *options) { o.notifyTimeout = d } }

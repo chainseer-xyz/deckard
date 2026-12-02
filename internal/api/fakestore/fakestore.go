@@ -470,6 +470,18 @@ func (s *Store) ListScans(_ context.Context, limit int) ([]store.ScanRun, error)
 	return out, nil
 }
 
+func (s *Store) LastCleanScan(context.Context) (time.Time, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var latest store.ScanRun
+	for _, scan := range s.Scans {
+		if scan.Error == "" && (scan.StartedAt.After(latest.StartedAt) || scan.StartedAt.Equal(latest.StartedAt) && scan.ID > latest.ID) {
+			latest = scan
+		}
+	}
+	return latest.StartedAt.Add(time.Duration(latest.DurationMS) * time.Millisecond), nil
+}
+
 func (s *Store) LastScans(context.Context) ([]store.ScanLast, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

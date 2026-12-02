@@ -86,10 +86,17 @@ incomplete, so these jobs cannot resolve findings through absence.
 
 Check collection, upload and report freshness separately. Application readiness
 only proves that the service can reach its database; it does not prove collection.
-Check the CronJob with the alert's `diagnostic_command`. Inspect the run's
-`scanner` logs first. If scanning succeeded, inspect its `ingest` logs and validate
-the delivery receipt. If Pods have expired, use the run timestamp to query retained
-collector logs.
+Check the alert's `failure_stage`, `last_success`, and `coverage` annotations.
+Deckard uses Kubernetes termination reasons for scanner and ingest containers.
+It reports the Job reason when container details are unavailable.
+For Tetragon, `diagnostic_command` reads the scanner logs for each retained Pod.
+Match the Pod to the failed run. A log request marked `notfound` means the API
+could no longer find its target. A `transport` error means the request failed
+without a more specific classification. If the ingest stage failed, use
+`-c ingest`. Use the run timestamp to find retained logs after Pods expire.
+The Grafana dashboard tracks scan age, collector failures, notification failures,
+container restarts, and source warnings separately. Sources & Scans identifies
+which source operation reported incomplete coverage.
 
 A report must be accepted, not merely return HTTP `200`.
 
