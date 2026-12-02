@@ -2,19 +2,25 @@ package finding_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/chainseer-xyz/deckard/internal/config"
 	"github.com/chainseer-xyz/deckard/internal/finding"
 	"github.com/chainseer-xyz/deckard/internal/inventory/pgtest"
 	"github.com/chainseer-xyz/deckard/internal/model"
 	"github.com/chainseer-xyz/deckard/internal/notify"
+	"github.com/chainseer-xyz/deckard/internal/notify/alertmanager"
 	"github.com/chainseer-xyz/deckard/internal/store"
 )
 
@@ -29,17 +35,20 @@ type pageObservedStore struct {
 	readAhead     bool
 }
 
-func (s *pageObservedStore) ListOpenFindingsPage(ctx context.Context, floor model.Severity, afterID int64, limit int) ([]model.Finding, error) {
+func (s *pageObservedStore) ListNotificationPage(ctx context.Context, q store.NotificationQuery) ([]model.Finding, error) {
+	if q.Status != model.StatusOpen {
+		return s.Store.ListNotificationPage(ctx, q)
+	}
 	s.mu.Lock()
 	if s.pendingRows > 0 && !s.pageDelivered {
 		s.readAhead = true
 	}
 	s.mu.Unlock()
-	rows, err := s.Store.ListOpenFindingsPage(ctx, floor, afterID, limit)
+	rows, err := s.Store.ListNotificationPage(ctx, q)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.queries++
-	s.floor = floor
+	s.floor = q.Floor
 	s.pendingRows = len(rows)
 	s.pageDelivered = len(rows) == 0
 	if len(rows) > s.maxRows {
@@ -73,8 +82,8 @@ func (n *boundedPageNotifier) SeverityFloor() model.Severity {
 	return n.floor
 }
 func (n *boundedPageNotifier) Notify(_ context.Context, open, resolved []model.Finding) error {
-	if len(open) > 100 {
-		return fmt.Errorf("notifier received %d open findings; page bound is 100", len(open))
+	if len(open) > 100 || len(resolved) > 100 {
+		return fmt.Errorf("notifier received open=%d resolved=%d; page bound is 100", len(open), len(resolved))
 	}
 	if len(open) > n.maxOpen {
 		n.maxOpen = len(open)
@@ -168,4 +177,134 @@ func TestDispatcherStreamsLargePostgresFindingSetWithinPageBound(t *testing.T) {
 	if tracked.queries != highFindings/100+1 {
 		t.Fatalf("queried %d pages, want %d including the terminal empty page", tracked.queries, highFindings/100+1)
 	}
+
+	// A routine scan refresh does not re-notify, but a severity change does.
+	_, err = poolStore.Pool().Exec(ctx, `UPDATE findings SET last_seen = $1,
+		severity = CASE WHEN fingerprint = 'dispatcher-load-149565' THEN 'critical' ELSE severity END,
+		severity_rank = CASE WHEN fingerprint = 'dispatcher-load-149565' THEN 4 ELSE severity_rank END
+		WHERE severity = 'high'`, now.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = d.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n.total != highFindings+1 {
+		t.Fatalf("severity change: got %d new assertions", n.total-highFindings)
+	}
+
+	// More than the old 10,000-entry memory tracker recover at once. Restart
+	// after an outage: earlier assertions still receive one recovery each.
+	resolvedAt := now.Add(2 * time.Minute)
+	_, err = poolStore.Pool().Exec(ctx, `UPDATE findings SET status='resolved', resolved_at=$1 WHERE severity_rank >=3`, resolvedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := now.Add(time.Hour)
+	restarted := finding.NewDispatcher(tracked, []notify.Notifier{n}, time.Minute, nil, finding.WithEnricher(nil), finding.WithClock(func() time.Time { return later }))
+	for range 2 {
+		if err := restarted.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n.resolved != highFindings+1 {
+		t.Fatalf("delivered %d closed series, want %d including the old severity", n.resolved, highFindings+1)
+	}
+}
+
+func TestDispatcherClosesPreviousAlertmanagerLabels(t *testing.T) {
+	ctx := context.Background()
+	st := pgtest.New(t)
+	pool := st.(interface{ Pool() *pgxpool.Pool }).Pool()
+	now := time.Now().UTC().Truncate(time.Second)
+	clock := func() time.Time { return now }
+	const refresh = 30 * time.Minute
+	type alert struct {
+		Labels map[string]string
+		EndsAt time.Time
+	}
+	var received []alert
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/alerts" {
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		var batch []alert
+		if err := json.NewDecoder(r.Body).Decode(&batch); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		received = append(received, batch...)
+		mu.Unlock()
+	}))
+	defer server.Close()
+	n, err := alertmanager.New(config.AlertmanagerConfig{URLs: []string{server.URL}, MinSeverity: "high", Resend: refresh}, nil, nil, alertmanager.WithClock(clock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := finding.NewDispatcher(st, []notify.Notifier{n}, refresh, nil, finding.WithEnricher(nil), finding.WithClock(clock))
+	poll := func(count int) []alert {
+		t.Helper()
+		now = now.Add(time.Minute)
+		if err := d.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		batch := received
+		received = nil
+		if len(batch) != count {
+			t.Fatalf("got %d alerts, want %d: %+v", len(batch), count, batch)
+		}
+		return batch
+	}
+	closed := func(prev, msg alert) {
+		t.Helper()
+		if !maps.Equal(prev.Labels, msg.Labels) || !msg.EndsAt.Equal(now) {
+			t.Fatalf("expected original labels %+v expiring at %s; got %+v", prev.Labels, now, msg)
+		}
+	}
+	diff, err := st.AddDiscovered(ctx, []store.AssetUpsert{{
+		AssetInput: model.AssetInput{Kind: model.KindHostname, Key: "service.example", Source: "inventory", Zone: "example"},
+		Scope:      model.ScopeOwned,
+	}}, nil, now)
+	if err != nil || len(diff.Added) != 1 {
+		t.Fatalf("create asset: added=%d err=%v", len(diff.Added), err)
+	}
+	var id int64
+	err = pool.QueryRow(ctx, `INSERT INTO findings (fingerprint,check_name,asset_id,severity,severity_rank,title,status,first_seen,last_seen)
+		VALUES ('example-fingerprint','example.check',$1,'high',3,'example','open',$2,$2) RETURNING id`, diff.Added[0].ID, now).Scan(&id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial := poll(1)[0]
+	if initial.Labels["source"] != "inventory" || !initial.EndsAt.Equal(now.Add(2*refresh)) {
+		t.Fatalf("unexpected initial assertion: %+v", initial)
+	}
+	poll(0)
+	if _, err := pool.Exec(ctx, `UPDATE findings SET source='collector', tags='{KEV}', severity='critical', severity_rank=4 WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	changed := poll(2)
+	closed(initial, changed[0])
+	if changed[1].Labels["severity"] != "critical" || changed[1].Labels["source"] != "collector" || changed[1].Labels["kev"] != "true" || !changed[1].EndsAt.After(now) {
+		t.Fatalf("unexpected replacement assertion: %+v", changed[1])
+	}
+
+	if _, err := pool.Exec(ctx, `UPDATE findings SET severity='medium', severity_rank=2 WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	closed(changed[1], poll(1)[0])
+	poll(0)
+	if _, err := pool.Exec(ctx, `UPDATE findings SET severity='high', severity_rank=3 WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	raised := poll(1)[0]
+	if err := st.ChangeFindingStatus(ctx, id, store.StatusChange{Status: model.StatusAcknowledged, Actor: "operator"}, now); err != nil {
+		t.Fatal(err)
+	}
+	closed(raised, poll(1)[0])
+	poll(0)
 }

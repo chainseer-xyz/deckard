@@ -8,7 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chainseer-xyz/deckard/internal/api/fakestore"
 	"github.com/chainseer-xyz/deckard/internal/finding"
+	"github.com/chainseer-xyz/deckard/internal/metrics"
 	"github.com/chainseer-xyz/deckard/internal/model"
 	"github.com/chainseer-xyz/deckard/internal/notify"
 	"github.com/chainseer-xyz/deckard/internal/store"
@@ -18,6 +20,7 @@ import (
 // methods panic via the nil embedded interface.
 type dstore struct {
 	store.Store
+	history    fakestore.NotificationHistory
 	mu         sync.Mutex
 	open       []model.Finding
 	resolved   []model.Finding
@@ -25,8 +28,6 @@ type dstore struct {
 	sinceSeen  []time.Time
 	listErr    error
 	resolveErr error
-	pageCalls  int
-	maxPage    int
 	listCalls  int
 }
 
@@ -42,40 +43,47 @@ func (s *dstore) ListFindings(context.Context, store.FindingFilter) ([]model.Fin
 	s.listCalls++
 	return append([]model.Finding(nil), s.open...), len(s.open), s.listErr
 }
-func (s *dstore) ListOpenFindingsPage(_ context.Context, minSeverity model.Severity, afterID int64, limit int) ([]model.Finding, error) {
+func (s *dstore) ListNotificationPage(_ context.Context, q store.NotificationQuery) ([]model.Finding, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.listErr != nil {
-		return nil, s.listErr
+	candidates, err := s.open, s.listErr
+	if q.Status == model.StatusResolved {
+		candidates, err = s.resolved, s.resolveErr
+		s.sinceSeen = append(s.sinceSeen, q.ResolvedSince)
 	}
-	s.pageCalls++
+	if err != nil {
+		return nil, err
+	}
 	var rows []model.Finding
-	for _, f := range s.open {
-		if f.ID > afterID && (f.Status == "" || f.Status == model.StatusOpen) &&
-			(minSeverity == model.SeverityInfo || f.Severity.AtLeast(minSeverity)) {
+	for _, f := range candidates {
+		if f.ID > q.AfterID && s.history.Due(q, f) {
 			rows = append(rows, f)
 		}
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
-	if len(rows) > limit {
-		rows = rows[:limit]
-	}
-	if len(rows) > s.maxPage {
-		s.maxPage = len(rows)
-	}
-	return rows, nil
+	return rows[:min(len(rows), q.Limit)], nil
 }
-func (s *dstore) ResolvedSince(_ context.Context, t time.Time) ([]model.Finding, error) {
+
+func (s *dstore) ListRetiredNotifications(_ context.Context, q store.NotificationQuery) ([]model.Finding, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sinceSeen = append(s.sinceSeen, t)
-	var out []model.Finding
-	for _, f := range s.resolved {
-		if !f.ResolvedAt.Before(t) {
-			out = append(out, f)
+	return s.history.Retired(q, func(id int64) (model.Finding, bool) {
+		for _, group := range [][]model.Finding{s.open, s.resolved} {
+			for _, f := range group {
+				if f.ID == id {
+					return f, true
+				}
+			}
 		}
-	}
-	return out, s.resolveErr
+		return model.Finding{ID: id}, false
+	}), nil
+}
+
+func (s *dstore) RecordNotifications(_ context.Context, notifier string, fs []model.Finding, at time.Time, active bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.history.Record(notifier, fs, at, active)
+	return nil
 }
 
 type fnotifier struct {
@@ -165,7 +173,7 @@ func eq(a, b []int64) bool {
 	return true
 }
 
-func TestFlushResendsOpenEveryCycle(t *testing.T) {
+func TestFlushRenewsUnchangedOpenAfterResendInterval(t *testing.T) {
 	clk := &clock{epoch}
 	st := &dstore{open: []model.Finding{{ID: 1}, {ID: 2}}}
 	n := &fnotifier{name: "am"}
@@ -176,8 +184,8 @@ func TestFlushResendsOpenEveryCycle(t *testing.T) {
 		}
 		clk.advance(2 * time.Minute)
 	}
-	if n.calls() != 3 || !eq(n.open[2], []int64{1, 2}) {
-		t.Fatalf("open must be re-sent every cycle: %v", n.open)
+	if n.calls() != 2 || !eq(n.open[1], []int64{1, 2}) {
+		t.Fatalf("unchanged findings should renew at the resend interval: %v", n.open)
 	}
 	if st.expired != 3 {
 		t.Fatalf("suppressions must expire each cycle: %d", st.expired)
@@ -322,25 +330,6 @@ func TestReresolvedFindingIsNotifiedAgain(t *testing.T) {
 	}
 }
 
-func TestTrackerBounded(t *testing.T) {
-	clk := &clock{epoch}
-	n := &fnotifier{name: "n"}
-	var rs []model.Finding
-	for i := 1; i <= 5; i++ {
-		rs = append(rs, resolvedF(int64(i), epoch.Add(time.Duration(i)*time.Second)))
-	}
-	st := &dstore{resolved: rs}
-	d := finding.NewDispatcher(st, notifyN{n}.list(), 4*time.Minute, quiet, finding.WithClock(clk.now), finding.WithMaxTracked(2))
-	clk.advance(time.Minute)
-	_ = d.Flush(context.Background())
-	// Only the 2 newest remain tracked; the 3 oldest are forgotten and re-sent
-	// while they are still inside the lookback window.
-	_ = d.Flush(context.Background())
-	if !eq(n.lastRes(), []int64{1, 2, 3}) {
-		t.Fatalf("bounded tracker should forget oldest: %v", n.res)
-	}
-}
-
 func TestFlushStoreErrorsAndNoNotifiers(t *testing.T) {
 	st := &dstore{listErr: errors.New("db down")}
 	n := &fnotifier{name: "am"}
@@ -373,9 +362,13 @@ func TestRunTicksUntilCancelled(t *testing.T) {
 	ft := &fticker{c: make(chan time.Time)}
 	var gotInterval time.Duration
 	failed := make(chan struct{}, 1)
+	meter := metrics.New("test", "test")
 	d := finding.NewDispatcher(st, notifyN{n}.list(), 10*time.Second, quiet,
 		finding.WithTicker(func(iv time.Duration) finding.Ticker { gotInterval = iv; return ft }),
-		finding.WithDispatchFailure(func() { failed <- struct{}{} }))
+		finding.WithDispatchFailure(func() {
+			meter.DispatchFailure()
+			failed <- struct{}{}
+		}))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { d.Run(ctx); close(done) }()
@@ -392,6 +385,9 @@ func TestRunTicksUntilCancelled(t *testing.T) {
 	}
 	waitCalls(1) // immediate flush
 	n.setFail(true)
+	st.mu.Lock()
+	st.open = append(st.open, model.Finding{ID: 2})
+	st.mu.Unlock()
 	ft.c <- epoch
 	select {
 	case <-failed:
@@ -404,6 +400,16 @@ func TestRunTicksUntilCancelled(t *testing.T) {
 	if !ft.stopped || gotInterval != 5*time.Second {
 		t.Fatalf("stopped=%v interval=%v", ft.stopped, gotInterval)
 	}
+	families, err := meter.Registry().Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range families {
+		if family.GetName() == "deckard_notification_dispatch_failures_total" && family.GetMetric()[0].GetCounter().GetValue() == 1 {
+			return
+		}
+	}
+	t.Fatal("expected one failed dispatch cycle in the metrics registry")
 }
 
 func TestRunIntervalMinimumAndRealTicker(t *testing.T) {
