@@ -3,6 +3,7 @@ package finding_test
 import (
 	"context"
 	"errors"
+	"sort"
 	"sync"
 	"testing"
 	"time"
@@ -24,6 +25,9 @@ type dstore struct {
 	sinceSeen  []time.Time
 	listErr    error
 	resolveErr error
+	pageCalls  int
+	maxPage    int
+	listCalls  int
 }
 
 func (s *dstore) ExpireSuppressions(context.Context, time.Time) (int, error) {
@@ -35,7 +39,31 @@ func (s *dstore) ExpireSuppressions(context.Context, time.Time) (int, error) {
 func (s *dstore) ListFindings(context.Context, store.FindingFilter) ([]model.Finding, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.listCalls++
 	return append([]model.Finding(nil), s.open...), len(s.open), s.listErr
+}
+func (s *dstore) ListOpenFindingsPage(_ context.Context, minSeverity model.Severity, afterID int64, limit int) ([]model.Finding, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.listErr != nil {
+		return nil, s.listErr
+	}
+	s.pageCalls++
+	var rows []model.Finding
+	for _, f := range s.open {
+		if f.ID > afterID && (f.Status == "" || f.Status == model.StatusOpen) &&
+			(minSeverity == model.SeverityInfo || f.Severity.AtLeast(minSeverity)) {
+			rows = append(rows, f)
+		}
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
+	if len(rows) > limit {
+		rows = rows[:limit]
+	}
+	if len(rows) > s.maxPage {
+		s.maxPage = len(rows)
+	}
+	return rows, nil
 }
 func (s *dstore) ResolvedSince(_ context.Context, t time.Time) ([]model.Finding, error) {
 	s.mu.Lock()
@@ -52,25 +80,40 @@ func (s *dstore) ResolvedSince(_ context.Context, t time.Time) ([]model.Finding,
 
 type fnotifier struct {
 	name      string
+	floor     model.Severity
 	mu        sync.Mutex
 	fail      bool
 	failAfter int // >0: succeed for this many calls, then fail (until setFail(false))
 	pan       bool
 	hang      bool
+	started   chan struct{}
 	open      [][]int64
 	res       [][]int64
 }
 
 func (n *fnotifier) Name() string { return n.name }
+func (n *fnotifier) SeverityFloor() model.Severity {
+	if n.floor == "" {
+		return model.SeverityInfo
+	}
+	return n.floor
+}
 func (n *fnotifier) Notify(ctx context.Context, open, resolved []model.Finding) error {
 	n.mu.Lock()
 	n.open = append(n.open, ids(open))
 	n.res = append(n.res, ids(resolved))
 	fail, pan, hang := n.fail, n.pan, n.hang
+	started := n.started
 	if n.failAfter > 0 && len(n.open) > n.failAfter {
 		fail = true
 	}
 	n.mu.Unlock()
+	if started != nil {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+	}
 	if pan {
 		panic("boom")
 	}
@@ -205,6 +248,35 @@ func TestFailingNotifierDoesNotBlockOthers(t *testing.T) {
 	}
 }
 
+func TestSlowNotifierDoesNotDelayHealthyNotifier(t *testing.T) {
+	st := &dstore{open: []model.Finding{{ID: 1}}}
+	slowStarted := make(chan struct{}, 1)
+	fastStarted := make(chan struct{}, 1)
+	slow := &fnotifier{name: "slow", hang: true, started: slowStarted}
+	fast := &fnotifier{name: "fast", started: fastStarted}
+	d := finding.NewDispatcher(st, notifyN{slow, fast}.list(), time.Minute, quiet, finding.WithNotifyTimeout(2*time.Second))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- d.Flush(ctx) }()
+	select {
+	case <-slowStarted:
+	case <-time.After(time.Second):
+		cancel()
+		t.Fatal("slow notifier did not start")
+	}
+	select {
+	case <-fastStarted:
+	case <-time.After(200 * time.Millisecond):
+		cancel()
+		<-done
+		t.Fatal("slow notifier blocked the healthy notifier")
+	}
+	cancel()
+	if err := <-done; err == nil {
+		t.Fatal("cancelled slow notifier should surface an error")
+	}
+}
+
 func TestResolvedLookbackShrinksAfterAllSucceed(t *testing.T) {
 	clk := &clock{epoch}
 	st := &dstore{open: []model.Finding{{ID: 1}}}
@@ -271,7 +343,8 @@ func TestTrackerBounded(t *testing.T) {
 
 func TestFlushStoreErrorsAndNoNotifiers(t *testing.T) {
 	st := &dstore{listErr: errors.New("db down")}
-	d := finding.NewDispatcher(st, nil, time.Minute, nil)
+	n := &fnotifier{name: "am"}
+	d := finding.NewDispatcher(st, notifyN{n}.list(), time.Minute, nil)
 	if err := d.Flush(context.Background()); err == nil {
 		t.Fatal("list error must surface")
 	}
@@ -280,6 +353,7 @@ func TestFlushStoreErrorsAndNoNotifiers(t *testing.T) {
 		t.Fatal("resolved error must surface")
 	}
 	st.resolveErr = nil
+	d = finding.NewDispatcher(st, nil, time.Minute, nil)
 	if err := d.Flush(context.Background()); err != nil {
 		t.Fatalf("no notifiers is not an error: %v", err)
 	}

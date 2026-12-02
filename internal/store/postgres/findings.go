@@ -365,6 +365,22 @@ func (s *Store) ListFindings(ctx context.Context, f store.FindingFilter) ([]mode
 	return out, total, err
 }
 
+// ListOpenFindingsPage pages alertable open findings by their stable primary
+// key. Filtering happens in PostgreSQL before rows and evidence are decoded.
+func (s *Store) ListOpenFindingsPage(ctx context.Context, minSeverity model.Severity, afterID int64, limit int) ([]model.Finding, error) {
+	if limit < 1 {
+		return nil, fmt.Errorf("open findings page limit must be positive")
+	}
+	rows, err := s.pool.Query(ctx, `SELECT `+findingCols+findingFrom+`
+		WHERE f.status = 'open' AND ($1::smallint = 0 OR f.severity_rank >= $1) AND f.id > $2
+		AND `+findingAssetVisible+`
+		ORDER BY f.id ASC LIMIT $3`, minSeverity.Rank(), afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return collectFindings(rows)
+}
+
 // ListFindingGroups aggregates the complete filtered set, then pages groups.
 // Members are fetched separately with GroupKey so one large group cannot
 // produce an unbounded response.

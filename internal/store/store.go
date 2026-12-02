@@ -18,7 +18,9 @@ var ErrNotFound = errors.New("not found")
 // AssetUpsert is an asset plus the scope class computed by scope.Guard.
 type AssetUpsert struct {
 	model.AssetInput
-	Scope model.ScopeClass
+	Scope            model.ScopeClass
+	PreserveLastSeen bool // retained-only feature facts were not freshly observed
+	PreserveFindings bool // incomplete contributions cannot resolve by scope alone
 }
 
 // InventoryDiff reports what an inventory write changed.
@@ -32,8 +34,16 @@ type InventoryDiff struct {
 	Ignored int
 }
 
-// SnapshotOptions limits relationship replacement within a complete snapshot.
+// SnapshotOptions limits native snapshot retirement and relationship replacement.
 type SnapshotOptions struct {
+	// AdditiveOnly disables all retirement while preserving feature guards.
+	AdditiveOnly bool
+	// ReconcileFeatures replaces covered contributions; its bool allows retractions.
+	ReconcileFeatures func(model.Asset, *model.AssetInput, bool) (model.AssetInput, bool)
+	// PreserveAssets identifies unreadable contributions for retirement/shrink guards.
+	PreserveAssets func(model.Asset) bool
+	// PreserveRelations retains registrations belonging to unreadable features.
+	PreserveRelations func(model.Asset, model.Asset, model.RelationType) bool
 	// PreserveImageWorkloads retains runs edges for exact present workload keys
 	// with unknown runtime image identities. It grants no ownership or new edges.
 	PreserveImageWorkloads []string
@@ -390,6 +400,11 @@ type Store interface {
 	ListIngestScopes(ctx context.Context) ([]IngestScope, error)
 	GetFinding(ctx context.Context, id int64) (*model.Finding, error)
 	ListFindings(ctx context.Context, f FindingFilter) ([]model.Finding, int, error)
+	// ListOpenFindingsPage returns open findings at or above minSeverity whose
+	// IDs are greater than afterID, ordered by ID and capped at limit. It is
+	// used by the notifier dispatcher to stream large open sets with bounded
+	// memory.
+	ListOpenFindingsPage(ctx context.Context, minSeverity model.Severity, afterID int64, limit int) ([]model.Finding, error)
 	ListFindingGroups(ctx context.Context, f FindingFilter) ([]FindingGroup, int, error)
 	// ChangeFindingStatus applies an operator action. Expired suppressions are
 	// returned to open by ExpireSuppressions.

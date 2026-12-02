@@ -51,6 +51,10 @@ func (t *tracker) add(k resolvedKey) {
 // set never becomes one giant request.
 const defaultBatchSize = 100
 
+type severityFloorNotifier interface {
+	SeverityFloor() model.Severity
+}
+
 // Dispatcher periodically pushes the current open findings and recent
 // resolutions to every notifier.
 type Dispatcher struct {
@@ -132,60 +136,26 @@ func (d *Dispatcher) Flush(ctx context.Context) error {
 	} else if n > 0 {
 		d.log.Info("finding: suppressions expired", "count", n)
 	}
-	open, _, err := d.st.ListFindings(ctx, store.FindingFilter{Statuses: []model.FindingStatus{model.StatusOpen}})
-	if err != nil {
-		return fmt.Errorf("list open findings: %w", err)
+	if len(d.notifiers) == 0 {
+		return nil
 	}
 	resolved, err := d.st.ResolvedSince(ctx, d.since)
 	if err != nil {
 		return fmt.Errorf("list resolved findings: %w", err)
 	}
-	if len(d.notifiers) == 0 {
-		return nil
-	}
-	open = d.dropSuppressed(open, cycleStart)
-	open = d.opts.enricher.Enrich(ctx, open)
-
 	errs := make([]error, len(d.notifiers))
-	allOK := true
 	var wg sync.WaitGroup
 	for i, n := range d.notifiers {
-		var pending []model.Finding
-		for _, f := range resolved {
-			if f.ResolvedAt != nil && !d.tracks[i].has(keyOf(f)) {
-				pending = append(pending, f)
-			}
-		}
-		if len(open) == 0 && len(pending) == 0 {
-			continue
-		}
 		wg.Add(1)
-		go func() {
+		go func(i int, n notify.Notifier) {
 			defer wg.Done()
-			nctx, cancel := context.WithTimeout(ctx, d.opts.notifyTimeout)
-			defer cancel()
-			// Chunk the open set AND the resolved notices: a notifier that was
-			// down through a mass resolution must not be handed every pending
-			// notice in one request. Stop at the first failure: undelivered
-			// chunks are re-sent next cycle, while notices a successful chunk
-			// already delivered are tracked and never re-sent.
-			for c, off, rOff := 0, 0, 0; c == 0 || off < len(open) || rOff < len(pending); c++ {
-				end := min(off+d.opts.batchSize, len(open))
-				rEnd := min(rOff+d.opts.batchSize, len(pending))
-				res := pending[rOff:rEnd]
-				if err := safeNotify(nctx, n, open[off:end], res); err != nil {
-					errs[i] = fmt.Errorf("notifier %s: %w", n.Name(), err)
-					return
-				}
-				// Only this goroutine touches tracks[i].
-				for _, f := range res {
-					d.tracks[i].add(keyOf(f))
-				}
-				off, rOff = end, rEnd
+			if err := d.dispatchNotifier(ctx, i, n, resolved, cycleStart); err != nil {
+				errs[i] = err
 			}
-		}()
+		}(i, n)
 	}
 	wg.Wait()
+	allOK := true
 	for _, e := range errs {
 		if e != nil {
 			allOK = false
@@ -202,6 +172,66 @@ func (d *Dispatcher) Flush(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func (d *Dispatcher) dispatchNotifier(ctx context.Context, i int, n notify.Notifier, resolved []model.Finding, now time.Time) error {
+	floor := notifierSeverityFloor(n)
+	pending := make([]model.Finding, 0)
+	for _, f := range resolved {
+		if f.ResolvedAt == nil || !atSeverityFloor(f.Severity, floor) || d.tracks[i].has(keyOf(f)) {
+			continue
+		}
+		pending = append(pending, f)
+	}
+	afterID, resolvedOffset := int64(0), 0
+	openDone := false
+	for {
+		var page []model.Finding
+		if !openDone {
+			var err error
+			page, err = d.st.ListOpenFindingsPage(ctx, floor, afterID, d.opts.batchSize)
+			if err != nil {
+				return fmt.Errorf("notifier %s: list open findings after %d: %w", n.Name(), afterID, err)
+			}
+		}
+		open := d.opts.enricher.Enrich(ctx, d.dropSuppressed(page, now))
+		end := min(resolvedOffset+d.opts.batchSize, len(pending))
+		resolutionPage := pending[resolvedOffset:end]
+		if len(open) > 0 || len(resolutionPage) > 0 {
+			nctx, cancel := context.WithTimeout(ctx, d.opts.notifyTimeout)
+			err := safeNotify(nctx, n, open, resolutionPage)
+			cancel()
+			if err != nil {
+				return fmt.Errorf("notifier %s: %w", n.Name(), err)
+			}
+			for _, f := range resolutionPage {
+				d.tracks[i].add(keyOf(f))
+			}
+			resolvedOffset = end
+		}
+		if !openDone {
+			if len(page) > 0 {
+				afterID = page[len(page)-1].ID
+			}
+			openDone = len(page) < d.opts.batchSize
+		}
+		if openDone && resolvedOffset == len(pending) {
+			return nil
+		}
+	}
+}
+
+func notifierSeverityFloor(n notify.Notifier) model.Severity {
+	if f, ok := n.(severityFloorNotifier); ok {
+		if floor := f.SeverityFloor(); floor.Valid() {
+			return floor
+		}
+	}
+	return model.SeverityInfo
+}
+
+func atSeverityFloor(severity, floor model.Severity) bool {
+	return floor == model.SeverityInfo || severity.AtLeast(floor)
 }
 
 // dropSuppressed removes findings that match a configured suppression: the

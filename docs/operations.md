@@ -605,3 +605,30 @@ Label `security`. The issue links the failing run. Bump the affected module in
 `go.mod` (minimal bump, `go mod tidy`, `make test`), or merge the open
 `nuclei-bump` PR if the finding is in the bundled engine. The issue closes
 itself on the next clean scheduled run.
+
+## Partial Cloudflare feature discovery
+
+Cloudflare discovery distinguishes a denied optional feature from failed core
+enumeration. A pool403 retains pool-origin facts and relationships while fully
+read DNS zones/records reconcile deletions normally. Missing mandatory DNS/zone
+reads or real API failures still leave inventory untouched. Ordinary partial
+reports from other sources retain their existing additive-only behavior.
+
+Native source facts retain independent feature contributions, partitioned by
+account or zone, separately from canonical scanner attributes. Shared assets
+replace fully read contributions while retaining only unreadable contributions.
+Existing legacy facts are classified from
+known native producer markers; ambiguous provenance remains protected. This
+works without first granting access to every optional feature. DNS CNAME
+targets (including Access/WARP names) reconcile with DNS, not load-balancer pools.
+
+DNS relationships reconcile even when their old target is retained as a pool
+origin. Relationships dependent on an unreadable feature remain registered.
+The shrink guard still applies to covered candidates; unreadable types cannot
+be used as a removal baseline or override. No scanner finding is dismissed by
+this policy: normal network-asset retirement emits normal finding resolutions,
+while metadata/runtime finding lifecycle remains unchanged.
+
+Inspect the source warning: `partial discovery, covered features reconciled`
+means some feature coverage remains unavailable. It does not claim that the
+denied endpoint succeeded. Token permission changes remain an operator action.
