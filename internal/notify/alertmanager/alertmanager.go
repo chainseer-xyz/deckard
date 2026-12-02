@@ -137,13 +137,25 @@ func redactRaw(s string) string {
 // Name implements notify.Notifier.
 func (n *Notifier) Name() string { return "alertmanager" }
 
-// Notify re-asserts every open finding and reports the resolved ones. It is
-// idempotent: each call is a full re-assert. Findings not in StatusOpen are
-// never sent as open, and findings below the severity floor are not sent at
-// all (see filterFindings). It succeeds if every batch was accepted by at least
-// one Alertmanager.
+// SeverityFloor reports the lowest finding severity this notifier accepts.
+func (n *Notifier) SeverityFloor() model.Severity { return n.floor }
+
+// ExcludedChecks lists the exact checks the dispatcher can omit from its query.
+func (n *Notifier) ExcludedChecks() []string { return slices.Clone(n.excludeChecks) }
+
+// Notify sends the supplied assertions and recoveries that match this notifier's
+// filters. It succeeds when at least one Alertmanager accepts each batch.
 func (n *Notifier) Notify(ctx context.Context, open []model.Finding, resolved []model.Finding) error {
-	alerts := buildPayload(n.filterFindings(open), n.filterFindings(resolved), n.now(), n.resend, n.baseURL)
+	return n.send(ctx, buildPayload(n.eligible(open), n.eligible(resolved), n.now(), n.resend, n.baseURL))
+}
+
+// Withdraw closes the exact labels acknowledged by an earlier delivery, even
+// when current filters would exclude them. It never posts a firing assertion.
+func (n *Notifier) Withdraw(ctx context.Context, previous []model.Finding) error {
+	return n.send(ctx, buildPayload(nil, previous, n.now(), n.resend, n.baseURL))
+}
+
+func (n *Notifier) send(ctx context.Context, alerts []postableAlert) error {
 	var errs []error
 	for start := 0; start < len(alerts); start += batchSize {
 		end := min(start+batchSize, len(alerts))
@@ -157,19 +169,14 @@ func (n *Notifier) Notify(ctx context.Context, open []model.Finding, resolved []
 	return errors.Join(errs...)
 }
 
-// filterFindings applies notification policy to open and resolved findings alike.
-// Excluded findings remain stored; existing alerts expire at their endsAt once
-// they are no longer re-asserted. Defaults preserve delivery of all findings.
-func (n *Notifier) filterFindings(fs []model.Finding) []model.Finding {
-	if len(n.excludeChecks) == 0 && n.floor.Rank() <= model.SeverityInfo.Rank() {
+func (n *Notifier) eligible(fs []model.Finding) []model.Finding {
+	includeAllSeverities := n.floor.Rank() <= model.SeverityInfo.Rank()
+	if includeAllSeverities && len(n.excludeChecks) == 0 {
 		return fs
 	}
 	out := fs[:0:0]
 	for _, f := range fs {
-		if slices.Contains(n.excludeChecks, f.Check) {
-			continue
-		}
-		if n.floor.Rank() <= model.SeverityInfo.Rank() || f.Severity.AtLeast(n.floor) {
+		if (includeAllSeverities || f.Severity.AtLeast(n.floor)) && !slices.Contains(n.excludeChecks, f.Check) {
 			out = append(out, f)
 		}
 	}

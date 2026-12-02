@@ -168,7 +168,7 @@ func (a *App) build() error {
 	// The dispatcher also evaluates the configured suppressions before
 	// notifying (defence in depth against the reconcile-then-suppress window).
 	a.disp = finding.NewDispatcher(a.st, notifiers, cfg.Notify.Alertmanager.Resend, a.log,
-		finding.WithSuppressions(cfg.Suppressions))
+		finding.WithSuppressions(cfg.Suppressions), finding.WithDispatchFailure(a.metrics.DispatchFailure))
 
 	if hc := cfg.Notify.Heartbeat; hc.Enabled() {
 		a.hb, err = heartbeat.New(hc, a.st, a.log,

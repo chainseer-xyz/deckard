@@ -13,43 +13,13 @@ import (
 	"github.com/chainseer-xyz/deckard/internal/store"
 )
 
-// resolvedKey identifies one resolution of a finding (a finding can resolve,
-// reopen and resolve again; each resolution needs its own notice).
-type resolvedKey struct {
-	id int64
-	at int64 // resolved_at, UnixNano
-}
-
-// tracker remembers which resolutions one notifier has acknowledged. It is
-// bounded: past max entries the oldest are forgotten. Forgetting is safe
-// because the dispatcher's lookback window (see Flush) is far shorter than
-// what the bound allows in practice, and Alertmanager expires an alert by
-// itself at endsAt/resolve_timeout if a notice is ever missed. The memory is
-// not persisted: after a restart resolutions are not re-sent beyond the
-// lookback window, and Alertmanager's expiry covers the gap.
-type tracker struct {
-	max   int
-	done  map[resolvedKey]struct{}
-	order []resolvedKey
-}
-
-func (t *tracker) has(k resolvedKey) bool { _, ok := t.done[k]; return ok }
-
-func (t *tracker) add(k resolvedKey) {
-	if t.has(k) {
-		return
-	}
-	t.done[k] = struct{}{}
-	t.order = append(t.order, k)
-	for t.max > 0 && len(t.order) > t.max {
-		delete(t.done, t.order[0])
-		t.order = t.order[1:]
-	}
-}
-
 // defaultBatchSize bounds the open findings per Notify call so a large open
 // set never becomes one giant request.
 const defaultBatchSize = 100
+
+type severityFloorNotifier interface {
+	SeverityFloor() model.Severity
+}
 
 // Dispatcher periodically pushes the current open findings and recent
 // resolutions to every notifier.
@@ -61,13 +31,12 @@ type Dispatcher struct {
 	opts      options
 	sup       *Suppressor
 
-	mu     sync.Mutex // serialises Flush
-	since  time.Time  // resolved-lookback watermark
-	tracks []*tracker // parallel to notifiers
+	mu    sync.Mutex // serialises Flush
+	since time.Time  // overlap for recent recoveries without a recorded assertion
 }
 
 // NewDispatcher builds a Dispatcher. resend is notify.resend; the loop ticks
-// at resend/2 (minimum 1s).
+// at resend/2 bounded to [1s, 1m].
 func NewDispatcher(st store.Store, notifiers []notify.Notifier, resend time.Duration, log *slog.Logger, opts ...Option) *Dispatcher {
 	if log == nil {
 		log = slog.Default()
@@ -84,11 +53,7 @@ func NewDispatcher(st store.Store, notifiers []notify.Notifier, resend time.Dura
 		log.Error("finding: invalid suppressions ignored entirely by dispatcher", "err", err)
 		sup = &Suppressor{}
 	}
-	d := &Dispatcher{st: st, notifiers: notifiers, resend: resend, log: log, opts: o, sup: sup, since: o.now()}
-	for range notifiers {
-		d.tracks = append(d.tracks, &tracker{max: o.maxTracked, done: map[resolvedKey]struct{}{}})
-	}
-	return d
+	return &Dispatcher{st: st, notifiers: notifiers, resend: resend, log: log, opts: o, sup: sup, since: o.now().Add(-2 * resend)}
 }
 
 func (d *Dispatcher) interval() time.Duration {
@@ -96,7 +61,7 @@ func (d *Dispatcher) interval() time.Duration {
 	if iv < time.Second {
 		iv = time.Second
 	}
-	return iv
+	return min(iv, time.Minute)
 }
 
 // Run flushes immediately and then on every tick until ctx is done.
@@ -105,6 +70,9 @@ func (d *Dispatcher) Run(ctx context.Context) {
 	defer tk.Stop()
 	for {
 		if err := d.Flush(ctx); err != nil && ctx.Err() == nil {
+			if d.opts.onDispatchFailure != nil {
+				d.opts.onDispatchFailure()
+			}
 			d.log.Warn("finding: notification cycle had failures", "err", err)
 		}
 		select {
@@ -129,76 +97,130 @@ func (d *Dispatcher) Flush(ctx context.Context) error {
 	} else if n > 0 {
 		d.log.Info("finding: suppressions expired", "count", n)
 	}
-	open, _, err := d.st.ListFindings(ctx, store.FindingFilter{Statuses: []model.FindingStatus{model.StatusOpen}})
-	if err != nil {
-		return fmt.Errorf("list open findings: %w", err)
-	}
-	resolved, err := d.st.ResolvedSince(ctx, d.since)
-	if err != nil {
-		return fmt.Errorf("list resolved findings: %w", err)
-	}
 	if len(d.notifiers) == 0 {
 		return nil
 	}
-	open = d.dropSuppressed(open, cycleStart)
-	open = d.opts.enricher.Enrich(ctx, open)
-
 	errs := make([]error, len(d.notifiers))
-	allOK := true
 	var wg sync.WaitGroup
 	for i, n := range d.notifiers {
-		var pending []model.Finding
-		for _, f := range resolved {
-			if f.ResolvedAt != nil && !d.tracks[i].has(keyOf(f)) {
-				pending = append(pending, f)
-			}
-		}
-		if len(open) == 0 && len(pending) == 0 {
-			continue
-		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			nctx, cancel := context.WithTimeout(ctx, d.opts.notifyTimeout)
-			defer cancel()
-			// Chunk the open set AND the resolved notices: a notifier that was
-			// down through a mass resolution must not be handed every pending
-			// notice in one request. Stop at the first failure: undelivered
-			// chunks are re-sent next cycle, while notices a successful chunk
-			// already delivered are tracked and never re-sent.
-			for c, off, rOff := 0, 0, 0; c == 0 || off < len(open) || rOff < len(pending); c++ {
-				end := min(off+d.opts.batchSize, len(open))
-				rEnd := min(rOff+d.opts.batchSize, len(pending))
-				res := pending[rOff:rEnd]
-				if err := safeNotify(nctx, n, open[off:end], res); err != nil {
-					errs[i] = fmt.Errorf("notifier %s: %w", n.Name(), err)
-					return
-				}
-				// Only this goroutine touches tracks[i].
-				for _, f := range res {
-					d.tracks[i].add(keyOf(f))
-				}
-				off, rOff = end, rEnd
-			}
+			errs[i] = d.dispatchNotifier(ctx, n, cycleStart)
 		}()
 	}
 	wg.Wait()
-	for _, e := range errs {
-		if e != nil {
-			allOK = false
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	// A resolution may commit after its timestamp. Overlap the next query;
+	// the database acknowledges successful deliveries independently per notifier.
+	if since := cycleStart.Add(-2 * d.resend); since.After(d.since) {
+		d.since = since
+	}
+	return nil
+}
+
+func (d *Dispatcher) dispatchNotifier(ctx context.Context, n notify.Notifier, now time.Time) error {
+	query := store.NotificationQuery{
+		Notifier: n.Name(), Floor: notifierSeverityFloor(n), Limit: d.opts.batchSize,
+		RefreshBefore: now.Add(-d.resend), ResolvedSince: d.since,
+	}
+	if ex, ok := n.(interface{ ExcludedChecks() []string }); ok {
+		query.ExcludedChecks = ex.ExcludedChecks()
+	}
+	if err := d.withdraw(ctx, n, query, now); err != nil {
+		return err
+	}
+	openQuery, resolvedQuery := query, query
+	openQuery.Status, resolvedQuery.Status = model.StatusOpen, model.StatusResolved
+	openDone, resolvedDone := false, false
+	for !openDone || !resolvedDone {
+		open, err := d.page(ctx, &openQuery, &openDone)
+		if err != nil {
+			return err
+		}
+		resolved, err := d.page(ctx, &resolvedQuery, &resolvedDone)
+		if err != nil {
+			return err
+		}
+		open = d.opts.enricher.Enrich(ctx, d.dropSuppressed(open, now))
+		if len(open)+len(resolved) == 0 {
+			continue
+		}
+		nctx, cancel := context.WithTimeout(ctx, d.opts.notifyTimeout)
+		err = safeNotify(nctx, n, open, resolved, false)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("notifier %s: %w", n.Name(), err)
+		}
+		if err := d.record(ctx, n, open, now, true); err != nil {
+			return err
+		}
+		if err := d.record(ctx, n, resolved, now, false); err != nil {
+			return err
 		}
 	}
-	// Once every notifier has seen everything resolved so far, shrink the
-	// lookback. Keep one resend of overlap: resolved_at is stamped by the
-	// processor's clock before its transaction commits, so a row can become
-	// visible slightly after we looked; the per-notifier tracker dedupes the
-	// overlap.
-	if allOK {
-		if w := cycleStart.Add(-d.resend); w.After(d.since) {
-			d.since = w
+	return nil
+}
+
+func (d *Dispatcher) withdraw(ctx context.Context, n notify.Notifier, q store.NotificationQuery, now time.Time) error {
+	for {
+		rows, err := d.st.ListRetiredNotifications(ctx, q)
+		if err != nil {
+			return fmt.Errorf("notifier %s: list retired alerts: %w", n.Name(), err)
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		nctx, cancel := context.WithTimeout(ctx, d.opts.notifyTimeout)
+		err = safeNotify(nctx, n, nil, rows, true)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("notifier %s: withdraw alerts: %w", n.Name(), err)
+		}
+		if err := d.record(ctx, n, rows, now, false); err != nil {
+			return err
+		}
+		if len(rows) < q.Limit {
+			return nil
+		}
+		q.AfterID = rows[len(rows)-1].ID
+	}
+}
+
+func (d *Dispatcher) record(ctx context.Context, n notify.Notifier, fs []model.Finding, now time.Time, active bool) error {
+	if len(fs) == 0 {
+		return nil
+	}
+	if err := d.st.RecordNotifications(ctx, n.Name(), fs, now, active); err != nil {
+		return fmt.Errorf("notifier %s: record delivery: %w", n.Name(), err)
+	}
+	return nil
+}
+
+func (d *Dispatcher) page(ctx context.Context, q *store.NotificationQuery, done *bool) ([]model.Finding, error) {
+	if *done {
+		return nil, nil
+	}
+	rows, err := d.st.ListNotificationPage(ctx, *q)
+	if err != nil {
+		return nil, fmt.Errorf("notifier %s: list %s findings after %d: %w", q.Notifier, q.Status, q.AfterID, err)
+	}
+	if len(rows) > 0 {
+		q.AfterID = rows[len(rows)-1].ID
+	}
+	*done = len(rows) < q.Limit
+	return rows, nil
+}
+
+func notifierSeverityFloor(n notify.Notifier) model.Severity {
+	if f, ok := n.(severityFloorNotifier); ok {
+		if floor := f.SeverityFloor(); floor.Valid() {
+			return floor
 		}
 	}
-	return errors.Join(errs...)
+	return model.SeverityInfo
 }
 
 // dropSuppressed removes findings that match a configured suppression: the
@@ -218,15 +240,16 @@ func (d *Dispatcher) dropSuppressed(open []model.Finding, now time.Time) []model
 	return out
 }
 
-func keyOf(f model.Finding) resolvedKey {
-	return resolvedKey{id: f.ID, at: f.ResolvedAt.UnixNano()}
-}
-
-func safeNotify(ctx context.Context, n notify.Notifier, open, resolved []model.Finding) (err error) {
+func safeNotify(ctx context.Context, n notify.Notifier, open, resolved []model.Finding, withdraw bool) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("panic: %v", r)
 		}
 	}()
+	if w, ok := n.(interface {
+		Withdraw(context.Context, []model.Finding) error
+	}); withdraw && ok {
+		return w.Withdraw(ctx, resolved)
+	}
 	return n.Notify(ctx, open, resolved)
 }

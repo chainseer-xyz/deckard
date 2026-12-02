@@ -29,10 +29,16 @@ type Discovery struct {
 	// Partial is set when a sub-feature was skipped because the upstream
 	// refused or lacked it (403, 404, "not enabled"), so the result may lack
 	// assets that feature would have produced. The inventory still upserts a
-	// partial result but never marks unseen assets removed: absence is not
+	// partial result but normally never marks unseen assets removed: absence is not
 	// evidence. Features known to be absent (e.g. an uninstalled CRD) do not
-	// set it.
+	// set it. Native feature-aware guards below can retain only skipped types.
 	Partial bool
+	// Native feature-aware sources can protect only unreadable partitions.
+	// Both guards are required; remote/ordinary partial reports remain additive.
+	// ReconcileFeatures replaces covered contributions and retains only unreadable ones.
+	ReconcileFeatures func(model.Asset, *model.AssetInput, bool) (model.AssetInput, bool) `json:"-"`
+	PreserveAssets    func(model.Asset) bool                                              `json:"-"`
+	PreserveRelations func(model.Asset, model.Asset, model.RelationType) bool             `json:"-"`
 	// PartialReasons says which features were skipped and why; shown as the
 	// sync warning.
 	PartialReasons []string

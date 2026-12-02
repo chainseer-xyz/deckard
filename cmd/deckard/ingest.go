@@ -67,7 +67,7 @@ var stdin io.Reader = os.Stdin
 const maxIngestInput = 1 << 30
 
 const ingestUsage = `usage: deckard ingest --tool <name> --scope <scope> [--format <parser>] [--file <path> | stdin]
-                      [--url <deckard base URL> --token-env <VAR>] [--incomplete] [--observed-at <RFC 3339>]
+                      [--url <deckard base URL> --token-env <VAR>] [--incomplete] [--observed-at <RFC 3339> | --observed-at-file <path>]
                       [--dry-run] [--timeout 2m] [-v]
 
 Converts a scanner's native output into a POST /api/v1/ingest request and posts it.
@@ -92,9 +92,9 @@ request or some items (or did not apply it as complete), 3 network error. See do
 `
 
 type ingestFlags struct {
-	tool, format, scope, file, url, tokenEnv, observedAt string
-	incomplete, dryRun, verbose                          bool
-	timeout                                              time.Duration
+	tool, format, scope, file, url, tokenEnv, observedAt, observedAtFile string
+	incomplete, dryRun, verbose                                          bool
+	timeout                                                              time.Duration
 }
 
 func runIngest(args []string, stdout, stderr io.Writer) int {
@@ -111,6 +111,7 @@ func runIngest(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&f.url, "url", "", "deckard base URL")
 	fs.StringVar(&f.tokenEnv, "token-env", "", "environment variable holding the API token")
 	fs.StringVar(&f.observedAt, "observed-at", "", "when the scan ran (RFC 3339; default now)")
+	fs.StringVar(&f.observedAtFile, "observed-at-file", "", "file containing the RFC 3339 scan start time")
 	fs.BoolVar(&f.incomplete, "incomplete", false, "the output does not cover the whole scope: resolve nothing")
 	fs.BoolVar(&f.dryRun, "dry-run", false, "print the request instead of posting it")
 	fs.BoolVar(&f.verbose, "v", false, "verbose progress on stderr")
@@ -180,15 +181,6 @@ func runIngest(args []string, stdout, stderr io.Writer) int {
 			return fail(ingestExitUsage, "environment variable %s is empty or unset", f.tokenEnv)
 		}
 	}
-	observed := time.Now().UTC()
-	if f.observedAt != "" {
-		t, err := time.Parse(time.RFC3339Nano, f.observedAt)
-		if err != nil {
-			return fail(ingestExitUsage, "--observed-at must be RFC 3339 (2026-10-03T07:00:00Z)")
-		}
-		observed = t.UTC()
-	}
-
 	inputLimit := int64(maxIngestInput)
 	if artifactFormat {
 		inputLimit = min(trivy.MaxInputBytes, cyclonedx.MaxInputBytes)
@@ -200,6 +192,10 @@ func runIngest(args []string, stdout, stderr io.Writer) int {
 		inputLimit = maxKubescapeInput
 	}
 	data, src, err := readIngestInput(f.file, inputLimit)
+	if err != nil {
+		return fail(ingestExitUsage, "%v", err)
+	}
+	observed, err := ingestObservationTime(f, data)
 	if err != nil {
 		return fail(ingestExitUsage, "%v", err)
 	}
@@ -276,6 +272,37 @@ func ingestEndpoint(raw string) (string, error) {
 		return "", errors.New("--url must not have a query or fragment")
 	}
 	return strings.TrimRight(u.String(), "/") + "/api/v1/ingest", nil
+}
+
+// ingestObservationTime keeps a delayed upload or file replay at its original scan time.
+func ingestObservationTime(f ingestFlags, data []byte) (time.Time, error) {
+	value := f.observedAt
+	if f.observedAtFile != "" {
+		if value != "" || f.observedAtFile == "-" {
+			return time.Time{}, fmt.Errorf("--observed-at-file requires a file and cannot be combined with --observed-at")
+		}
+		raw, _, err := readIngestInput(f.observedAtFile, 128)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("read scan start time: %w", err)
+		}
+		value = strings.TrimSpace(string(raw))
+	} else if value == "" {
+		if f.format != kubescape.Tool {
+			return time.Now().UTC(), nil
+		}
+		var stamp struct {
+			GenerationTime string `json:"generationTime"`
+		}
+		if err := json.Unmarshal(data, &stamp); err != nil {
+			return time.Time{}, fmt.Errorf("read Kubescape report generationTime: %w", err)
+		}
+		value = stamp.GenerationTime
+	}
+	t, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil || t.IsZero() {
+		return time.Time{}, fmt.Errorf("scan time must be RFC 3339; supply --observed-at for reports without a valid timestamp")
+	}
+	return t.UTC(), nil
 }
 
 func readIngestInput(path string, limit int64) ([]byte, string, error) {

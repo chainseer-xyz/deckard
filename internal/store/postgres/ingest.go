@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"time"
 
@@ -108,35 +109,29 @@ func ingestTx(ctx context.Context, tx pgx.Tx, in store.IngestInput, res *store.I
 	}
 	res.Complete = complete
 
-	rows, err := tx.Query(ctx, `SELECT `+findingCols+findingFrom+` WHERE f.check_name = $1 AND f.ingest_scope = $2 ORDER BY f.id FOR UPDATE OF f`,
-		in.Check, in.Scope)
-	if err != nil {
-		return err
-	}
-	existing, err := collectFindings(rows)
-	if err != nil {
-		return err
-	}
 	items := make([]reconcileItem, 0, len(in.Items))
-	previous := make(map[string]model.Finding, len(existing))
+	for _, it := range in.Items {
+		if id, ok := assetIDs[it.Index]; ok {
+			fp := model.Fingerprint(in.Check, in.Scope, it.Finding.Key)
+			items = append(items, reconcileItem{fp: fp, assetID: id, fi: it.Finding})
+		}
+	}
+	existing, err := loadIngestFindings(ctx, tx, in.Check, in.Scope, complete, items)
+	if err != nil {
+		return err
+	}
 	if model.IsRuntimeTool(in.Tool) {
+		previous := make(map[string]model.Finding, len(existing))
 		for _, f := range existing {
 			previous[f.Fingerprint] = f
 		}
-	}
-	for _, it := range in.Items {
-		id, ok := assetIDs[it.Index]
-		if !ok {
-			continue // rejected
-		}
-		fp := model.Fingerprint(in.Check, in.Scope, it.Finding.Key)
-		if old, found := previous[fp]; found && !model.RuntimeEventAdvances(it.Finding.Evidence, old.Evidence) {
-			continue
-		}
-		items = append(items, reconcileItem{fp: fp, assetID: id, fi: it.Finding})
+		items = slices.DeleteFunc(items, func(it reconcileItem) bool {
+			old, found := previous[it.fp]
+			return found && !model.RuntimeEventAdvances(it.fi.Evidence, old.Evidence)
+		})
 	}
 	rr, cnt, err := reconcileTx(ctx, tx, reconcileSet{
-		check: in.Check, existing: existing, items: items, partial: !complete,
+		check: in.Check, existing: existing, items: items, partial: !complete, observedAt: in.ObservedAt,
 		resolveAfter: in.ResolveAfter, now: in.Now, ingestScope: in.Scope, source: in.Source,
 	})
 	if err != nil {
@@ -155,6 +150,30 @@ func ingestTx(ctx context.Context, tx pgx.Tx, in store.IngestInput, res *store.I
 		return fmt.Errorf("ingest state: %w", err)
 	}
 	return nil
+}
+
+// Complete reports need the whole scope to account for absent findings.
+// Partial reports only update reported fingerprints. Include all statuses and
+// attachments so an older event cannot reopen an incident or move its identity.
+func loadIngestFindings(ctx context.Context, tx pgx.Tx, check, scope string, complete bool, items []reconcileItem) ([]model.Finding, error) {
+	query := `SELECT ` + findingCols + findingFrom + ` WHERE f.check_name = $1 AND f.ingest_scope = $2`
+	args := []any{check, scope}
+	if !complete {
+		if len(items) == 0 {
+			return nil, nil
+		}
+		keys := make([]string, len(items))
+		for i, it := range items {
+			keys[i] = it.fp
+		}
+		query += ` AND f.fingerprint = ANY($3::text[])`
+		args = append(args, keys)
+	}
+	rows, err := tx.Query(ctx, query+` ORDER BY f.id FOR UPDATE OF f`, args...)
+	if err != nil {
+		return nil, err
+	}
+	return collectFindings(rows)
 }
 
 // Artifact inventory is additive: an SBOM's absence is never a clean CVE

@@ -64,31 +64,47 @@ func (s *Store) ApplySnapshot(ctx context.Context, source string, assets []store
 		}
 	}
 	var preserve []string
+	remove := true
 	for _, opt := range opts {
+		if opt.AdditiveOnly {
+			remove = false
+		}
 		for _, key := range opt.PreserveImageWorkloads {
 			if present[key] {
 				preserve = append(preserve, key)
 			}
 		}
 	}
-	return s.applySnapshot(ctx, source, assets, rels, now, true, preserve)
+	return s.applySnapshot(ctx, source, assets, rels, now, remove, preserve, opts...)
 }
 
 func (s *Store) UpsertSnapshot(ctx context.Context, source string, assets []store.AssetUpsert, rels []model.RelationInput, now time.Time) (store.InventoryDiff, error) {
 	return s.applySnapshot(ctx, source, assets, rels, now, false, nil)
 }
 
-func (s *Store) applySnapshot(ctx context.Context, source string, assets []store.AssetUpsert, rels []model.RelationInput, now time.Time, remove bool, preserve []string) (store.InventoryDiff, error) {
+func (s *Store) applySnapshot(ctx context.Context, source string, assets []store.AssetUpsert, rels []model.RelationInput, now time.Time, remove bool, preserve []string, opts ...store.SnapshotOptions) (store.InventoryDiff, error) {
 	var diff store.InventoryDiff
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
 		if err := lockInventoryIdentity(ctx, tx); err != nil {
 			return err
 		}
-		d, seen, err := upsertAssets(ctx, tx, modeSnapshot, source, assets, now, remove)
+		prepared, protected, err := prepareFeatureAssets(ctx, tx, source, assets, opts)
+		if err != nil {
+			return err
+		}
+		d, seen, err := upsertAssets(ctx, tx, modeSnapshot, source, prepared, now, remove)
 		if err != nil {
 			return err
 		}
 		diff = d
+		for _, o := range opts {
+			if o.PreserveRelations != nil {
+				rels, err = preserveFeatureRelations(ctx, tx, "source:"+source, rels, o.PreserveRelations)
+				if err != nil {
+					return err
+				}
+			}
+		}
 		if err := syncRelations(ctx, tx, relationReporter{name: "source:" + source, keepArtifacts: true, keepImageWorkloads: preserve}, rels, remove); err != nil {
 			return err
 		}
@@ -99,7 +115,13 @@ func (s *Store) applySnapshot(ctx context.Context, source string, assets []store
 		}
 		// A complete snapshot can heal findings left by older versions that
 		// classified an asset out of scope without resolving its findings.
-		if err := resolveOutOfScopeFindings(ctx, tx, seen, now); err != nil {
+		var covered []int64
+		for _, id := range seen {
+			if !protected[id] {
+				covered = append(covered, id)
+			}
+		}
+		if err := resolveOutOfScopeFindings(ctx, tx, covered, now); err != nil {
 			return err
 		}
 		// Sources that stop reporting an asset drop out of its reporter set.
@@ -118,6 +140,9 @@ func (s *Store) applySnapshot(ctx context.Context, source string, assets []store
 		}
 		var gone []model.Asset
 		for _, a := range stale {
+			if protected[a.ID] {
+				continue
+			}
 			if len(a.Reporters) == 1 {
 				gone = append(gone, a)
 				continue
@@ -535,6 +560,10 @@ func upsertAssets(ctx context.Context, tx pgx.Tx, mode upsertMode, snap string, 
 			}
 		}
 		reports := mode == modeSnapshot || !store.IsDerivedSource(writer)
+		featureFacts, err := normalizeFeatureFacts(it.DiscoveryFacts)
+		if err != nil {
+			return diff, nil, err
+		}
 		attrs, err := normalizeAttrs(it.Attrs)
 		if err != nil {
 			return diff, nil, fmt.Errorf("asset %s attrs: %w", it.Key, err)
@@ -545,7 +574,7 @@ func upsertAssets(ctx context.Context, tx pgx.Tx, mode upsertMode, snap string, 
 		}
 		insFacts := map[string]model.SourceFact{}
 		if mode == modeSnapshot {
-			insFacts[writer] = model.SourceFact{Zone: it.Zone, Attrs: nilIfEmpty(attrs)}
+			insFacts[writer] = model.SourceFact{Zone: it.Zone, Attrs: nilIfEmpty(attrs), FeatureFacts: featureFacts}
 		}
 
 		cur, err := scanAsset(tx.QueryRow(ctx, `INSERT INTO assets AS a (kind, key, source, scope, zone, attrs, first_seen, last_seen, reporters, source_facts)
@@ -585,7 +614,7 @@ func upsertAssets(ctx context.Context, tx pgx.Tx, mode upsertMode, snap string, 
 			default:
 				reps = withString(reps, writer)
 			}
-			facts[writer] = model.SourceFact{Zone: it.Zone, Attrs: nilIfEmpty(attrs)}
+			facts[writer] = model.SourceFact{Zone: it.Zone, Attrs: nilIfEmpty(attrs), FeatureFacts: featureFacts}
 		case modeDiscover:
 			switch {
 			case revived && !oldDerived:
@@ -610,8 +639,12 @@ func upsertAssets(ctx context.Context, tx pgx.Tx, mode upsertMode, snap string, 
 		changed := !revived && (old.Scope != it.Scope || newSource != old.Source || newZone != old.Zone ||
 			!reflect.DeepEqual(orEmpty(old.Attrs), newAttrs) || !reflect.DeepEqual(old.Reporters, reps) || !reflect.DeepEqual(old.SourceFacts, comparedFacts))
 
+		observedAt := now
+		if it.PreserveLastSeen {
+			observedAt = old.LastSeen
+		}
 		upd, err := scanAsset(tx.QueryRow(ctx, `UPDATE assets a SET source = $2, scope = $3, zone = $4, attrs = $5, last_seen = $6, removed_at = NULL, reporters = $7, source_facts = $8
-			WHERE a.id = $1 RETURNING `+assetCols, old.ID, newSource, it.Scope, newZone, newAttrs, now, reps, facts))
+			WHERE a.id = $1 RETURNING `+assetCols, old.ID, newSource, it.Scope, newZone, newAttrs, observedAt, reps, facts))
 		if err != nil {
 			return diff, nil, fmt.Errorf("update asset %s: %w", it.Key, err)
 		}
@@ -627,7 +660,7 @@ func upsertAssets(ctx context.Context, tx pgx.Tx, mode upsertMode, snap string, 
 		if err != nil {
 			return diff, nil, err
 		}
-		if resolveScopeTransitions && model.NetworkKind(it.Kind) && old.Scope == model.ScopeOwned && it.Scope != model.ScopeOwned {
+		if resolveScopeTransitions && !it.PreserveFindings && model.NetworkKind(it.Kind) && old.Scope == model.ScopeOwned && it.Scope != model.ScopeOwned {
 			if err := resolveFindings(ctx, tx, []int64{upd.ID}, now); err != nil {
 				return diff, nil, fmt.Errorf("resolve out-of-scope findings for %s: %w", it.Key, err)
 			}

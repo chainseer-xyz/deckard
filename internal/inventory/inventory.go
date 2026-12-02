@@ -152,17 +152,18 @@ func (s *Service) SyncWithOptions(ctx context.Context, src source.Source, opts S
 	if err != nil {
 		return fail(fmt.Errorf("discover %s: %w", name, err))
 	}
-	if opts.AcceptShrink && d.Partial {
+	scopedPartial := d.Partial && d.PreserveAssets != nil && d.PreserveRelations != nil && d.ReconcileFeatures != nil
+	if opts.AcceptShrink && d.Partial && !scopedPartial {
 		return fail(fmt.Errorf("accept shrink %s: discovery is partial; no assets changed", name))
 	}
 
 	// Decide up front whether this snapshot may remove anything.
 	removals, refused := true, ""
-	if d.Partial {
+	if d.Partial && !scopedPartial {
 		removals = false
 	} else if !opts.AcceptShrink && s.shrinkFrac > 0 {
 		var err error
-		if refused, err = s.shrinkVerdict(ctx, name, d.Assets); err != nil {
+		if refused, err = s.shrinkVerdict(ctx, name, d.Assets, d.PreserveAssets); err != nil {
 			return fail(fmt.Errorf("shrink check %s: %w", name, err))
 		}
 		removals = refused == ""
@@ -195,8 +196,8 @@ func (s *Service) SyncWithOptions(ctx context.Context, src source.Source, opts S
 
 	ups := s.upserts(name, d.Assets)
 	var diff store.InventoryDiff
-	if removals {
-		diff, err = s.st.ApplySnapshot(ctx, name, ups, d.Relations, s.now(), store.SnapshotOptions{PreserveImageWorkloads: d.PreserveImageWorkloads})
+	if removals || scopedPartial {
+		diff, err = s.st.ApplySnapshot(ctx, name, ups, d.Relations, s.now(), store.SnapshotOptions{ReconcileFeatures: d.ReconcileFeatures, AdditiveOnly: !removals, PreserveImageWorkloads: d.PreserveImageWorkloads, PreserveAssets: d.PreserveAssets, PreserveRelations: d.PreserveRelations})
 	} else {
 		diff, err = s.st.UpsertSnapshot(ctx, name, ups, d.Relations, s.now())
 	}
@@ -217,6 +218,9 @@ func (s *Service) SyncWithOptions(ctx context.Context, src source.Source, opts S
 		status.Error = "suspicious shrink: " + refused
 		retErr = fmt.Errorf("%w: %s: %s", ErrSuspiciousShrink, name, refused)
 		s.log.Error("inventory: suspicious shrink; removals refused", "source", name, "detail", refused)
+	case scopedPartial:
+		status.Warning = "partial discovery, covered features reconciled: " + strings.Join(d.PartialReasons, "; ")
+		s.log.Warn("inventory: partial discovery; covered features reconciled", "source", name, "reasons", d.PartialReasons)
 	case d.Partial:
 		status.Warning = "partial discovery, removals skipped: " + strings.Join(d.PartialReasons, "; ")
 		s.log.Warn("inventory: partial discovery; removals skipped", "source", name, "reasons", d.PartialReasons)
@@ -233,7 +237,7 @@ func (s *Service) SyncWithOptions(ctx context.Context, src source.Source, opts S
 // shrinkVerdict returns a non-empty explanation when applying a complete
 // discovery would remove more than the configured share (and count) of the
 // source's live assets.
-func (s *Service) shrinkVerdict(ctx context.Context, name string, assets []model.AssetInput) (string, error) {
+func (s *Service) shrinkVerdict(ctx context.Context, name string, assets []model.AssetInput, preserve ...func(model.Asset) bool) (string, error) {
 	existing, _, err := s.st.ListAssets(ctx, store.AssetFilter{Source: name})
 	if err != nil {
 		return "", err
@@ -248,6 +252,9 @@ func (s *Service) shrinkVerdict(ctx context.Context, name string, assets []model
 	}
 	missing, removable := 0, 0
 	for _, a := range existing {
+		if len(preserve) > 0 && preserve[0] != nil && preserve[0](a) {
+			continue
+		}
 		// Immutable artifact history is additive, so absent artifacts are not
 		// candidates for removal and cannot affect the shrink baseline.
 		if a.Kind == model.KindContainerImage || a.Kind == model.KindPackage {

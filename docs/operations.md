@@ -605,3 +605,69 @@ Label `security`. The issue links the failing run. Bump the affected module in
 `go.mod` (minimal bump, `go mod tidy`, `make test`), or merge the open
 `nuclei-bump` PR if the finding is in the bundled engine. The issue closes
 itself on the next clean scheduled run.
+
+## Resolve deleted Kubernetes posture findings
+
+Restricted Kubescape reports stay incomplete. An empty report, inventory removal
+or missing scanner evidence cannot resolve their findings. Runtime incidents
+retain their separate investigation workflow.
+
+For an exact single Kubernetes object, an authenticated operator may POST
+`/api/v1/findings/{id}/resolve` with `reason: resource_deleted`, a nonempty
+`note`, the current `fingerprint` and `expected_last_seen`. Omit `dry_run`
+(or set it true) first. Inspect the returned cluster/object proof. To commit,
+repeat with `dry_run: false`; Deckard rechecks identity and deletion under its
+inventory/ingest identity lock. Producer tokens and unauthenticated mode cannot
+use this action. No scheduled bulk cleanup is enabled. The scheduled Kubescape uploader preserves the scan start time on every retry.
+For manual imports, Deckard uses the native report's `generationTime`. Pass
+`--observed-at` with the scan time when importing older reports without this field.
+
+The configured Kubernetes source must match the finding's kube-system Namespace
+UID. Only a metadata GET returning NotFound for that exact served resource
+qualifies. Missing namespaces, unavailable API kinds, existing or recreated
+same-name objects, Forbidden, connection failures and synthetic multi-object
+RBAC identities fail closed. Secret/ConfigMap/Namespace findings are not eligible.
+Legacy records without a reliable kind/namespace/name remain unresolved.
+
+The Helm `rbac.resourceDeletion` opt-in (default false) grants only explicit
+GETs for namespace identity and supported workload/RBAC resource kinds. It adds
+no Secret/ConfigMap reads or wildcard/list/watch permissions. Enable it only
+after reviewing the deployment's intended verification scope. The API requests
+PartialObjectMetadata; scanners do not receive these operator credentials.
+
+Upgrade every API/ingest writer before committing any resource deletion. An old
+writer does not enforce the new persisted replay boundary. Do not downgrade
+writers while relying on that boundary.
+
+Successful resolution retains its actor, note and exact proof in an audit event
+and follows normal resolved notification delivery. A persisted per-finding
+observation boundary blocks older/replayed restricted reports; genuinely newer
+findings may reopen. Review candidates in dry-run, then resolve only the reviewed
+IDs; do not disable restricted-report safety or silence the alert cohort.
+
+## Partial Cloudflare feature discovery
+
+Cloudflare discovery distinguishes a denied optional feature from failed core
+enumeration. A pool403 retains pool-origin facts and relationships while fully
+read DNS zones/records reconcile deletions normally. Missing mandatory DNS/zone
+reads or real API failures still leave inventory untouched. Ordinary partial
+reports from other sources retain their existing additive-only behavior.
+
+Native source facts retain independent feature contributions, partitioned by
+account or zone, separately from canonical scanner attributes. Shared assets
+replace fully read contributions while retaining only unreadable contributions.
+Existing legacy facts are classified from
+known native producer markers; ambiguous provenance remains protected. This
+works without first granting access to every optional feature. DNS CNAME
+targets (including Access/WARP names) reconcile with DNS, not load-balancer pools.
+
+DNS relationships reconcile even when their old target is retained as a pool
+origin. Relationships dependent on an unreadable feature remain registered.
+The shrink guard still applies to covered candidates; unreadable types cannot
+be used as a removal baseline or override. No scanner finding is dismissed by
+this policy: normal network-asset retirement emits normal finding resolutions,
+while metadata/runtime finding lifecycle remains unchanged.
+
+Inspect the source warning: `partial discovery, covered features reconciled`
+means some feature coverage remains unavailable. It does not claim that the
+denied endpoint succeeded. Token permission changes remain an operator action.

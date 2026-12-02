@@ -3,11 +3,14 @@ package finding_test
 import (
 	"context"
 	"errors"
+	"sort"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/chainseer-xyz/deckard/internal/api/fakestore"
 	"github.com/chainseer-xyz/deckard/internal/finding"
+	"github.com/chainseer-xyz/deckard/internal/metrics"
 	"github.com/chainseer-xyz/deckard/internal/model"
 	"github.com/chainseer-xyz/deckard/internal/notify"
 	"github.com/chainseer-xyz/deckard/internal/store"
@@ -17,6 +20,7 @@ import (
 // methods panic via the nil embedded interface.
 type dstore struct {
 	store.Store
+	history    fakestore.NotificationHistory
 	mu         sync.Mutex
 	open       []model.Finding
 	resolved   []model.Finding
@@ -24,6 +28,7 @@ type dstore struct {
 	sinceSeen  []time.Time
 	listErr    error
 	resolveErr error
+	listCalls  int
 }
 
 func (s *dstore) ExpireSuppressions(context.Context, time.Time) (int, error) {
@@ -35,42 +40,88 @@ func (s *dstore) ExpireSuppressions(context.Context, time.Time) (int, error) {
 func (s *dstore) ListFindings(context.Context, store.FindingFilter) ([]model.Finding, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.listCalls++
 	return append([]model.Finding(nil), s.open...), len(s.open), s.listErr
 }
-func (s *dstore) ResolvedSince(_ context.Context, t time.Time) ([]model.Finding, error) {
+func (s *dstore) ListNotificationPage(_ context.Context, q store.NotificationQuery) ([]model.Finding, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sinceSeen = append(s.sinceSeen, t)
-	var out []model.Finding
-	for _, f := range s.resolved {
-		if !f.ResolvedAt.Before(t) {
-			out = append(out, f)
+	candidates, err := s.open, s.listErr
+	if q.Status == model.StatusResolved {
+		candidates, err = s.resolved, s.resolveErr
+		s.sinceSeen = append(s.sinceSeen, q.ResolvedSince)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var rows []model.Finding
+	for _, f := range candidates {
+		if f.ID > q.AfterID && s.history.Due(q, f) {
+			rows = append(rows, f)
 		}
 	}
-	return out, s.resolveErr
+	sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
+	return rows[:min(len(rows), q.Limit)], nil
+}
+
+func (s *dstore) ListRetiredNotifications(_ context.Context, q store.NotificationQuery) ([]model.Finding, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.history.Retired(q, func(id int64) (model.Finding, bool) {
+		for _, group := range [][]model.Finding{s.open, s.resolved} {
+			for _, f := range group {
+				if f.ID == id {
+					return f, true
+				}
+			}
+		}
+		return model.Finding{ID: id}, false
+	}), nil
+}
+
+func (s *dstore) RecordNotifications(_ context.Context, notifier string, fs []model.Finding, at time.Time, active bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.history.Record(notifier, fs, at, active)
+	return nil
 }
 
 type fnotifier struct {
 	name      string
+	floor     model.Severity
 	mu        sync.Mutex
 	fail      bool
 	failAfter int // >0: succeed for this many calls, then fail (until setFail(false))
 	pan       bool
 	hang      bool
+	started   chan struct{}
 	open      [][]int64
 	res       [][]int64
 }
 
 func (n *fnotifier) Name() string { return n.name }
+func (n *fnotifier) SeverityFloor() model.Severity {
+	if n.floor == "" {
+		return model.SeverityInfo
+	}
+	return n.floor
+}
 func (n *fnotifier) Notify(ctx context.Context, open, resolved []model.Finding) error {
 	n.mu.Lock()
 	n.open = append(n.open, ids(open))
 	n.res = append(n.res, ids(resolved))
 	fail, pan, hang := n.fail, n.pan, n.hang
+	started := n.started
 	if n.failAfter > 0 && len(n.open) > n.failAfter {
 		fail = true
 	}
 	n.mu.Unlock()
+	if started != nil {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+	}
 	if pan {
 		panic("boom")
 	}
@@ -122,7 +173,7 @@ func eq(a, b []int64) bool {
 	return true
 }
 
-func TestFlushResendsOpenEveryCycle(t *testing.T) {
+func TestFlushRenewsUnchangedOpenAfterResendInterval(t *testing.T) {
 	clk := &clock{epoch}
 	st := &dstore{open: []model.Finding{{ID: 1}, {ID: 2}}}
 	n := &fnotifier{name: "am"}
@@ -133,8 +184,8 @@ func TestFlushResendsOpenEveryCycle(t *testing.T) {
 		}
 		clk.advance(2 * time.Minute)
 	}
-	if n.calls() != 3 || !eq(n.open[2], []int64{1, 2}) {
-		t.Fatalf("open must be re-sent every cycle: %v", n.open)
+	if n.calls() != 2 || !eq(n.open[1], []int64{1, 2}) {
+		t.Fatalf("unchanged findings should renew at the resend interval: %v", n.open)
 	}
 	if st.expired != 3 {
 		t.Fatalf("suppressions must expire each cycle: %d", st.expired)
@@ -205,6 +256,35 @@ func TestFailingNotifierDoesNotBlockOthers(t *testing.T) {
 	}
 }
 
+func TestSlowNotifierDoesNotDelayHealthyNotifier(t *testing.T) {
+	st := &dstore{open: []model.Finding{{ID: 1}}}
+	slowStarted := make(chan struct{}, 1)
+	fastStarted := make(chan struct{}, 1)
+	slow := &fnotifier{name: "slow", hang: true, started: slowStarted}
+	fast := &fnotifier{name: "fast", started: fastStarted}
+	d := finding.NewDispatcher(st, notifyN{slow, fast}.list(), time.Minute, quiet, finding.WithNotifyTimeout(2*time.Second))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- d.Flush(ctx) }()
+	select {
+	case <-slowStarted:
+	case <-time.After(time.Second):
+		cancel()
+		t.Fatal("slow notifier did not start")
+	}
+	select {
+	case <-fastStarted:
+	case <-time.After(200 * time.Millisecond):
+		cancel()
+		<-done
+		t.Fatal("slow notifier blocked the healthy notifier")
+	}
+	cancel()
+	if err := <-done; err == nil {
+		t.Fatal("cancelled slow notifier should surface an error")
+	}
+}
+
 func TestResolvedLookbackShrinksAfterAllSucceed(t *testing.T) {
 	clk := &clock{epoch}
 	st := &dstore{open: []model.Finding{{ID: 1}}}
@@ -250,28 +330,10 @@ func TestReresolvedFindingIsNotifiedAgain(t *testing.T) {
 	}
 }
 
-func TestTrackerBounded(t *testing.T) {
-	clk := &clock{epoch}
-	n := &fnotifier{name: "n"}
-	var rs []model.Finding
-	for i := 1; i <= 5; i++ {
-		rs = append(rs, resolvedF(int64(i), epoch.Add(time.Duration(i)*time.Second)))
-	}
-	st := &dstore{resolved: rs}
-	d := finding.NewDispatcher(st, notifyN{n}.list(), 4*time.Minute, quiet, finding.WithClock(clk.now), finding.WithMaxTracked(2))
-	clk.advance(time.Minute)
-	_ = d.Flush(context.Background())
-	// Only the 2 newest remain tracked; the 3 oldest are forgotten and re-sent
-	// while they are still inside the lookback window.
-	_ = d.Flush(context.Background())
-	if !eq(n.lastRes(), []int64{1, 2, 3}) {
-		t.Fatalf("bounded tracker should forget oldest: %v", n.res)
-	}
-}
-
 func TestFlushStoreErrorsAndNoNotifiers(t *testing.T) {
 	st := &dstore{listErr: errors.New("db down")}
-	d := finding.NewDispatcher(st, nil, time.Minute, nil)
+	n := &fnotifier{name: "am"}
+	d := finding.NewDispatcher(st, notifyN{n}.list(), time.Minute, nil)
 	if err := d.Flush(context.Background()); err == nil {
 		t.Fatal("list error must surface")
 	}
@@ -280,6 +342,7 @@ func TestFlushStoreErrorsAndNoNotifiers(t *testing.T) {
 		t.Fatal("resolved error must surface")
 	}
 	st.resolveErr = nil
+	d = finding.NewDispatcher(st, nil, time.Minute, nil)
 	if err := d.Flush(context.Background()); err != nil {
 		t.Fatalf("no notifiers is not an error: %v", err)
 	}
@@ -298,8 +361,14 @@ func TestRunTicksUntilCancelled(t *testing.T) {
 	n := &fnotifier{name: "n"}
 	ft := &fticker{c: make(chan time.Time)}
 	var gotInterval time.Duration
+	failed := make(chan struct{}, 1)
+	meter := metrics.New("test", "test")
 	d := finding.NewDispatcher(st, notifyN{n}.list(), 10*time.Second, quiet,
-		finding.WithTicker(func(iv time.Duration) finding.Ticker { gotInterval = iv; return ft }))
+		finding.WithTicker(func(iv time.Duration) finding.Ticker { gotInterval = iv; return ft }),
+		finding.WithDispatchFailure(func() {
+			meter.DispatchFailure()
+			failed <- struct{}{}
+		}))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { d.Run(ctx); close(done) }()
@@ -315,13 +384,32 @@ func TestRunTicksUntilCancelled(t *testing.T) {
 		}
 	}
 	waitCalls(1) // immediate flush
+	n.setFail(true)
+	st.mu.Lock()
+	st.open = append(st.open, model.Finding{ID: 2})
+	st.mu.Unlock()
 	ft.c <- epoch
+	select {
+	case <-failed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("failed dispatch cycle went unreported")
+	}
 	waitCalls(2)
 	cancel()
 	<-done
 	if !ft.stopped || gotInterval != 5*time.Second {
 		t.Fatalf("stopped=%v interval=%v", ft.stopped, gotInterval)
 	}
+	families, err := meter.Registry().Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range families {
+		if family.GetName() == "deckard_notification_dispatch_failures_total" && family.GetMetric()[0].GetCounter().GetValue() == 1 {
+			return
+		}
+	}
+	t.Fatal("expected one failed dispatch cycle in the metrics registry")
 }
 
 func TestRunIntervalMinimumAndRealTicker(t *testing.T) {

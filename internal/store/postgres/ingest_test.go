@@ -13,6 +13,7 @@ import (
 
 	"github.com/chainseer-xyz/deckard/internal/model"
 	"github.com/chainseer-xyz/deckard/internal/store"
+	"github.com/chainseer-xyz/deckard/internal/store/postgres"
 	"github.com/chainseer-xyz/deckard/internal/store/storetest"
 )
 
@@ -78,6 +79,41 @@ func TestIngestConcurrentRequestsSerialise(t *testing.T) {
 	assets, _, err := s.ListAssets(ctx, store.AssetFilter{Kind: model.KindCloudResource})
 	if err != nil || len(assets) != len(keys) {
 		t.Fatalf("assets = %d err %v, want %d shared assets", len(assets), err, len(keys))
+	}
+}
+
+// A pending write to another finding in this scope must not block an event batch.
+func TestPartialIngestDoesNotLockUnreportedFinding(t *testing.T) {
+	ctx := t.Context()
+	s := newMigratedStore(t).(*postgres.Store)
+	run := runtimeDetection(time.Now().UTC())
+	other := run.Items[0]
+	other.Index++
+	other.Finding.Key += "-other"
+	run.Items = append(run.Items, other)
+	first, err := s.IngestFindings(ctx, run)
+	if err != nil || len(first.Opened) != 2 {
+		t.Fatalf("seed runtime incidents: opened=%d err=%v", len(first.Opened), err)
+	}
+	lock, err := s.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Rollback(ctx) }()
+	var id int64
+	if err := lock.QueryRow(ctx, `SELECT id FROM findings WHERE fingerprint=$1 FOR UPDATE`,
+		model.Fingerprint(run.Check, run.Scope, other.Finding.Key)).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+
+	run.Items = run.Items[:1]
+	run.Complete = true // Runtime reports stay partial even when a producer claims completeness.
+	run.Digest = "different-delivery"
+	limit, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	result, err := s.IngestFindings(limit, run)
+	if err != nil || result.Complete || result.Replay || len(result.Opened)+len(result.Resolved) != 0 {
+		t.Fatalf("partial ingest while unrelated incident is locked: %+v err=%v", result, err)
 	}
 }
 

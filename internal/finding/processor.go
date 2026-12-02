@@ -28,7 +28,6 @@ type options struct {
 	newTicker      func(d time.Duration) Ticker
 	ignore         map[string][]string
 	notifyTimeout  time.Duration
-	maxTracked     int
 	enricher       *Enricher
 	enricherSet    bool
 	suppressions   []config.Suppression
@@ -36,6 +35,8 @@ type options struct {
 	intel          vulnintel.Intel
 	intelPolicy    IntelPolicy
 	intelPolicySet bool
+
+	onDispatchFailure func()
 }
 
 // Option configures a Processor or Dispatcher (options that do not apply to
@@ -47,7 +48,6 @@ func buildOptions(opts []Option) options {
 		now:           time.Now,
 		newTicker:     func(d time.Duration) Ticker { return realTicker{time.NewTicker(d)} },
 		notifyTimeout: 30 * time.Second,
-		maxTracked:    10000,
 		batchSize:     defaultBatchSize,
 	}
 	for _, f := range opts {
@@ -72,6 +72,9 @@ func WithIgnoreKeys(byCheck map[string][]string) Option {
 	return func(o *options) { o.ignore = byCheck }
 }
 
+// WithDispatchFailure records a failed scheduled delivery cycle.
+func WithDispatchFailure(f func()) Option { return func(o *options) { o.onDispatchFailure = f } }
+
 // WithNotifyTimeout bounds each notifier call (default 30s).
 func WithNotifyTimeout(d time.Duration) Option { return func(o *options) { o.notifyTimeout = d } }
 
@@ -91,9 +94,6 @@ func WithSuppressions(s []config.Suppression) Option {
 
 // WithBatchSize sets the maximum open findings per Notify call (default 100).
 func WithBatchSize(n int) Option { return func(o *options) { o.batchSize = n } }
-
-// WithMaxTracked bounds the dispatcher's per-notifier resolved-notice memory.
-func WithMaxTracked(n int) Option { return func(o *options) { o.maxTracked = n } }
 
 // ProcessorConfig is the processor's tuning.
 type ProcessorConfig struct {

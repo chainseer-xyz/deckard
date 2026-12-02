@@ -194,7 +194,7 @@ assert 'BBOT mandatory selectors never mutate other collector defaults' '[.[]|se
 multi_values=$(jq --argjson posture "$posture_job" --argjson runtime "$tetragon_job" '.collectors.jobs+=[$posture,$runtime]|.collectors.jobs+=[.collectors.jobs[]|.name=(.name[0:14]+"-copy")]|.collectors.alerts={enabled:true}' <<< "$bbot_platform_values")
 multi=$(render "$multi_values")
 assert 'multiple collectors preserve every YAML resource document' '[.[]|select(.metadata.labels."app.kubernetes.io/component"=="collector")]|group_by(.kind)|map({key:.[0].kind,value:length})|from_entries|.CronJob==6 and .ServiceAccount==6 and .NetworkPolicy==6 and .ConfigMap==2 and .Role==2 and .RoleBinding==2 and .ClusterRole==4 and .ClusterRoleBinding==4' "$multi"
-assert 'multiple collectors keep distinct scheduling and alert identities' '([.[]|select(.kind=="CronJob").metadata.name]|unique|length)==6 and ([.[]|select(.kind=="PrometheusRule").spec.groups[].rules[]]|length)==12' "$multi"
+assert 'multiple collectors keep distinct scheduling and alert identities' '([.[]|select(.kind=="CronJob").metadata.name]|unique|length)==6 and ([.[]|select(.kind=="PrometheusRule").spec.groups[].rules[]|select(.alert)|[.alert,.labels.collector]]|unique|length)==12' "$multi"
 multiple_runtime=$(render_mutation '.collectors.jobs+=[.collectors.jobs[0]|.name="runtime-images-copy"]' "$runtime_values")
 assert 'multiple runtime collectors preserve separate RBAC documents' '[.[]|select(.metadata.labels."app.kubernetes.io/component"=="collector")]|group_by(.kind)|map({key:.[0].kind,value:length})|from_entries|.CronJob==2 and .ServiceAccount==2 and .NetworkPolicy==2 and .ClusterRole==4 and .ClusterRoleBinding==4' "$multiple_runtime"
 if [[ ${DECKARD_BBOT_FIXTURE:-0} == 1 ]]; then

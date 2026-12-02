@@ -26,7 +26,7 @@ describe('findings filter URL state', () => {
 
   it('round-trips a full filter through the URL', () => {
     const q =
-      'status=open&status=suppressed&min_severity=high&check=tls.cert&zone=example.com&source=cf&asset_id=12&q=cert&group=zone&sort=last_seen&dir=asc&page=3';
+      'status=open&status=suppressed&min_severity=high&check=tls.cert&zone=example.com&source=cf&asset_id=12&q=cert&seen_within=24h&group=zone&sort=last_seen&dir=asc&page=3';
     const f = parseFilter(sp(q));
     expect(f).toMatchObject({
       status: ['open', 'suppressed'],
@@ -42,7 +42,7 @@ describe('findings filter URL state', () => {
       page: 3,
     });
     expect(parseFilter(toSearchParams(f))).toEqual(f);
-    expect(toApiParams(f)).toMatchObject({ asset_id: 12, min_severity: 'high', check: 'tls.cert', zone: 'example.com' });
+    expect(toApiParams(f)).toMatchObject({ asset_id: 12, min_severity: 'high', check: 'tls.cert', zone: 'example.com', seen_within: '24h' });
   });
 
   it('keeps the low-and-info toggle in the URL', () => {

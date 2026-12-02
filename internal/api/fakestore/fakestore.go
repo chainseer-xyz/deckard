@@ -16,7 +16,8 @@ import (
 
 // Store is an in-memory store.Store.
 type Store struct {
-	mu sync.Mutex
+	Notifications NotificationHistory
+	mu            sync.Mutex
 
 	PingErr   error
 	StatsErr  error
@@ -367,6 +368,15 @@ func (s *Store) ListFindings(_ context.Context, f store.FindingFilter) ([]model.
 			f.Query != "" && !strings.Contains(x.Title+" "+x.AssetKey, f.Query) {
 			continue
 		}
+		if !f.SeenAfter.IsZero() {
+			seen := x.LastSeen
+			if (x.Check == "ext.tetragon" && x.Source == "ingest:tetragon") || (x.Check == "ext.falco" && x.Source == "ingest:falco") {
+				seen, _ = model.RuntimeEventTime(x.Evidence)
+			}
+			if seen.Before(f.SeenAfter) || seen.After(f.SeenUntil) {
+				continue
+			}
+		}
 		if f.GroupKey != nil && findingGroupKey(x, f.GroupBy) != *f.GroupKey ||
 			f.AttentionOnly && (x.Status != model.StatusOpen || !x.Severity.AtLeast(model.SeverityHigh) && !findingKEV(x)) ||
 			!f.FirstSeenAfter.IsZero() && x.FirstSeen.Before(f.FirstSeenAfter) {
@@ -377,6 +387,39 @@ func (s *Store) ListFindings(_ context.Context, f store.FindingFilter) ([]model.
 	sort.Slice(out, func(i, j int) bool { return findingLess(out[i], out[j], f) })
 	lo, hi := page(len(out), f.Limit, f.Offset)
 	return out[lo:hi], len(out), nil
+}
+
+func (s *Store) ListNotificationPage(_ context.Context, q store.NotificationQuery) ([]model.Finding, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []model.Finding
+	for _, f := range s.Findings {
+		if f.Status != q.Status || f.ID <= q.AfterID || !s.Notifications.Due(q, f) {
+			continue
+		}
+		if f.Status == model.StatusOpen && !findingAssetVisible(s.Assets[f.AssetID], f) {
+			continue
+		}
+		out = append(out, f)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out[:min(q.Limit, len(out))], nil
+}
+
+func (s *Store) ListRetiredNotifications(_ context.Context, q store.NotificationQuery) ([]model.Finding, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.Notifications.Retired(q, func(id int64) (model.Finding, bool) {
+		f := s.Findings[id]
+		return f, findingAssetVisible(s.Assets[f.AssetID], f)
+	}), nil
+}
+
+func (s *Store) RecordNotifications(_ context.Context, notifier string, fs []model.Finding, at time.Time, active bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Notifications.Record(notifier, fs, at, active)
+	return nil
 }
 
 func findingAssetVisible(a model.Asset, f model.Finding) bool {
@@ -434,6 +477,18 @@ func (s *Store) ListScans(_ context.Context, limit int) ([]store.ScanRun, error)
 		out = out[:limit]
 	}
 	return out, nil
+}
+
+func (s *Store) LastCleanScan(context.Context) (time.Time, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var latest store.ScanRun
+	for _, scan := range s.Scans {
+		if scan.Error == "" && (scan.StartedAt.After(latest.StartedAt) || scan.StartedAt.Equal(latest.StartedAt) && scan.ID > latest.ID) {
+			latest = scan
+		}
+	}
+	return latest.StartedAt.Add(time.Duration(latest.DurationMS) * time.Millisecond), nil
 }
 
 func (s *Store) LastScans(context.Context) ([]store.ScanLast, error) {

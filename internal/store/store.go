@@ -18,7 +18,9 @@ var ErrNotFound = errors.New("not found")
 // AssetUpsert is an asset plus the scope class computed by scope.Guard.
 type AssetUpsert struct {
 	model.AssetInput
-	Scope model.ScopeClass
+	Scope            model.ScopeClass
+	PreserveLastSeen bool // retained-only feature facts were not freshly observed
+	PreserveFindings bool // incomplete contributions cannot resolve by scope alone
 }
 
 // InventoryDiff reports what an inventory write changed.
@@ -32,8 +34,16 @@ type InventoryDiff struct {
 	Ignored int
 }
 
-// SnapshotOptions limits relationship replacement within a complete snapshot.
+// SnapshotOptions limits native snapshot retirement and relationship replacement.
 type SnapshotOptions struct {
+	// AdditiveOnly disables all retirement while preserving feature guards.
+	AdditiveOnly bool
+	// ReconcileFeatures replaces covered contributions; its bool allows retractions.
+	ReconcileFeatures func(model.Asset, *model.AssetInput, bool) (model.AssetInput, bool)
+	// PreserveAssets identifies unreadable contributions for retirement/shrink guards.
+	PreserveAssets func(model.Asset) bool
+	// PreserveRelations retains registrations belonging to unreadable features.
+	PreserveRelations func(model.Asset, model.Asset, model.RelationType) bool
 	// PreserveImageWorkloads retains runs edges for exact present workload keys
 	// with unknown runtime image identities. It grants no ownership or new edges.
 	PreserveImageWorkloads []string
@@ -215,6 +225,8 @@ type FindingFilter struct {
 	GroupKey       *string        // nil means no group filter; an empty zone is valid
 	AttentionOnly  bool
 	FirstSeenAfter time.Time
+	SeenAfter      time.Time // runtime event time, or last_seen for other findings
+	SeenUntil      time.Time
 	Check          string
 	Zone           string
 	Source         string
@@ -244,6 +256,18 @@ type AssetSummary struct {
 	OpenFindings int            `json:"open_findings"`
 	TopSeverity  model.Severity `json:"top_severity"`
 	LastScan     *time.Time     `json:"last_scan"`
+}
+
+// NotificationQuery pages one notifier's new or changed findings and lease renewals.
+type NotificationQuery struct {
+	ExcludedChecks []string
+	Notifier       string
+	Status         model.FindingStatus
+	Floor          model.Severity
+	AfterID        int64
+	Limit          int
+	RefreshBefore  time.Time
+	ResolvedSince  time.Time
 }
 
 // StatusChange is an operator action on a finding.
@@ -390,6 +414,12 @@ type Store interface {
 	ListIngestScopes(ctx context.Context) ([]IngestScope, error)
 	GetFinding(ctx context.Context, id int64) (*model.Finding, error)
 	ListFindings(ctx context.Context, f FindingFilter) ([]model.Finding, int, error)
+	// ListNotificationPage selects due findings before loading their evidence.
+	ListNotificationPage(ctx context.Context, q NotificationQuery) ([]model.Finding, error)
+	// ListRetiredNotifications returns previously sent labels whose series must end.
+	ListRetiredNotifications(ctx context.Context, q NotificationQuery) ([]model.Finding, error)
+	// RecordNotifications acknowledges the versions actually sent, after delivery.
+	RecordNotifications(ctx context.Context, notifier string, findings []model.Finding, at time.Time, active bool) error
 	ListFindingGroups(ctx context.Context, f FindingFilter) ([]FindingGroup, int, error)
 	// ChangeFindingStatus applies an operator action. Expired suppressions are
 	// returned to open by ExpireSuppressions.

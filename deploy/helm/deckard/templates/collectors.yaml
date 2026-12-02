@@ -269,6 +269,9 @@ spec:
                 {{- else }}
                 - |-
                   umask 077
+                  {{- if eq $job.type "kubescape" }}
+                  date -u +%Y-%m-%dT%H:%M:%SZ > /report/observed-at
+                  {{- end }}
                   "$@"
                   test -s /report/{{ if eq $job.type "bbot" }}output{{ else }}result{{ end }}.json
                   bytes=$(wc -c < /report/{{ if eq $job.type "bbot" }}output{{ else }}result{{ end }}.json)
@@ -409,6 +412,8 @@ spec:
                 # Excluding Secret/ConfigMap and host data cannot certify a
                 # complete cluster assessment. Never resolve missing findings.
                 - --incomplete
+                - --observed-at-file
+                - /report/observed-at
                 {{- end }}
               env:
                 - name: DECKARD_TOKEN
