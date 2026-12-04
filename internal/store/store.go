@@ -287,13 +287,32 @@ type Event struct {
 	At      time.Time      `json:"at"`
 }
 
+// PatrolQuery fixes the daily window while a reader pages backwards by (at, id).
+type PatrolQuery struct {
+	Since, Until time.Time
+	Before       time.Time
+	BeforeID     int64
+	Limit        int
+}
+
+// PatrolPage counts all events in the window and lists only owned network asset changes.
+type PatrolPage struct {
+	Counts map[string]int64 `json:"counts"`
+	Items  []Event          `json:"items"`
+}
+
 // SyncStatus is the last outcome of syncing one source.
 type SyncStatus struct {
 	Source  string    `json:"source"`
 	Type    string    `json:"type"`
 	LastRun time.Time `json:"last_run"`
 	LastOK  time.Time `json:"last_ok"`
-	Error   string    `json:"error,omitempty"`
+	// LastApplied includes committed positive inventory from a refused shrink.
+	LastApplied time.Time `json:"last_applied,omitzero"`
+	// ShrinkGuardActive describes the latest attempt. A later hard failure
+	// replaces this outcome but cannot advance either freshness watermark.
+	ShrinkGuardActive bool   `json:"shrink_guard_active,omitempty"`
+	Error             string `json:"error,omitempty"`
 	// Warning is set on a run that succeeded with caveats (partial discovery,
 	// removals skipped); a clean run clears it.
 	Warning    string `json:"warning,omitempty"`
@@ -366,6 +385,9 @@ type Store interface {
 	// source's assets and relations (same ownership rules, reporter sets kept
 	// intact) but marks nothing removed. Used for partial or suspect syncs.
 	UpsertSnapshot(ctx context.Context, source string, assets []AssetUpsert, rels []model.RelationInput, now time.Time) (InventoryDiff, error)
+	// CountSnapshotMissing counts absent and eligible live identities for the shrink
+	// guard. Protected assets and additive artifact history are excluded from both.
+	CountSnapshotMissing(ctx context.Context, source string, observed []model.AssetInput, preserve func(model.Asset) bool) (missing, eligible int, err error)
 	// AddDiscovered adds assets found by checks/expansion. Never removes.
 	AddDiscovered(ctx context.Context, assets []AssetUpsert, rels []model.RelationInput, now time.Time) (InventoryDiff, error)
 	// ReplaceDerived records what one check just observed about one parent
@@ -440,6 +462,7 @@ type Store interface {
 	// many were deleted. Durable scheduling state survives pruning.
 	PruneScans(ctx context.Context, olderThan time.Time) (int, error)
 	ListEvents(ctx context.Context, since time.Time, limit int) ([]Event, error)
+	PatrolChanges(ctx context.Context, query PatrolQuery) (PatrolPage, error)
 	// ListEventsAfter returns events at or after since with IDs greater than
 	// afterID, ordered by ascending ID. The stream advances only the ID cursor.
 	ListEventsAfter(ctx context.Context, since time.Time, afterID int64, limit int) ([]Event, error)

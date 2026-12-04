@@ -183,11 +183,21 @@ export interface ChangeEvent {
   at: string;
 }
 
+export interface PatrolPage {
+  since: string;
+  until: string;
+  counts: Record<string, number>;
+  items: ChangeEvent[];
+  next_cursor?: string;
+}
+
 export interface SyncStatus {
   source: string;
   type: string;
   last_run: string;
   last_ok: string;
+  last_applied?: string;
+  shrink_guard_active?: boolean;
   error?: string;
   /** Set when the last run succeeded with caveats, e.g. partial discovery (removals skipped). */
   warning?: string;

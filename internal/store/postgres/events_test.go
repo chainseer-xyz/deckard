@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/chainseer-xyz/deckard/internal/api"
 	"github.com/chainseer-xyz/deckard/internal/api/auth"
 	"github.com/chainseer-xyz/deckard/internal/api/fakestore"
+	"github.com/chainseer-xyz/deckard/internal/model"
 	"github.com/chainseer-xyz/deckard/internal/store"
 	"github.com/chainseer-xyz/deckard/internal/store/postgres"
 )
@@ -44,6 +46,69 @@ func eventStore(t *testing.T, events []store.Event) store.Store {
 	}
 	t.Cleanup(s.Close)
 	return s
+}
+
+func TestAssetChangeJournalRecordsOnlyObservedScopeTransitions(t *testing.T) {
+	ctx := t.Context()
+	st := newMigratedStore(t)
+	now := time.Now().UTC()
+	host := store.AssetUpsert{AssetInput: model.AssetInput{Kind: model.KindHostname, Key: "front.example.test"}, Scope: model.ScopeOwned}
+	sync := func(assets ...store.AssetUpsert) {
+		t.Helper()
+		now = now.Add(time.Second)
+		if _, err := st.ApplySnapshot(ctx, "dns", assets, nil, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sync(host)
+	host.Scope = model.ScopeShared
+	sync(host)
+	host.Zone = "example.test"
+	sync(host)
+	sync()
+	host.Scope = model.ScopeOwned
+	sync(host)
+
+	for _, scope := range []model.ScopeClass{model.ScopeOwned, model.ScopeExternal} {
+		now = now.Add(time.Second)
+		in := ingestInput("inventory", now, false, "fixture")
+		in.AssetScope = scope
+		if _, err := st.IngestFindings(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type transition struct {
+		event, current, previous string
+	}
+	got := map[string][]transition{}
+	events, err := st.ListEventsAfter(ctx, time.Time{}, 0, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if !strings.HasPrefix(event.Type, "asset_") {
+			continue
+		}
+		scope, _ := event.Data["scope"].(string)
+		previous, _ := event.Data["previous_scope"].(string)
+		got[event.Subject] = append(got[event.Subject], transition{event.Type, scope, previous})
+	}
+	want := map[string][]transition{
+		host.Key: {
+			{"asset_added", "owned", ""},
+			{"asset_changed", "shared", "owned"},
+			{"asset_changed", "shared", ""},
+			{"asset_removed", "shared", ""},
+			{"asset_revived", "owned", ""},
+		},
+		"arn:aws:s3:::fixture": {
+			{"asset_added", "owned", ""},
+			{"asset_changed", "external", "owned"},
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("persisted scope transitions = %+v, want %+v", got, want)
+	}
 }
 
 func TestEventQueryContractsMatchFakeStore(t *testing.T) {

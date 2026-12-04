@@ -208,13 +208,14 @@ func (s *Service) SyncWithOptions(ctx context.Context, src source.Source, opts S
 	s.record(diff)
 	end := s.now()
 	status := store.SyncStatus{
-		Source: name, Type: src.Type(), LastRun: start, LastOK: end,
+		Source: name, Type: src.Type(), LastRun: start, LastOK: end, LastApplied: end,
 		AssetCount: len(ups), DurationMS: end.Sub(start).Milliseconds(),
 	}
 	var retErr error
 	switch {
 	case refused != "":
 		status.LastOK = time.Time{} // keep the previous success time
+		status.ShrinkGuardActive = true
 		status.Error = "suspicious shrink: " + refused
 		retErr = fmt.Errorf("%w: %s: %s", ErrSuspiciousShrink, name, refused)
 		s.log.Error("inventory: suspicious shrink; removals refused", "source", name, "detail", refused)
@@ -237,33 +238,10 @@ func (s *Service) SyncWithOptions(ctx context.Context, src source.Source, opts S
 // shrinkVerdict returns a non-empty explanation when applying a complete
 // discovery would remove more than the configured share (and count) of the
 // source's live assets.
-func (s *Service) shrinkVerdict(ctx context.Context, name string, assets []model.AssetInput, preserve ...func(model.Asset) bool) (string, error) {
-	existing, _, err := s.st.ListAssets(ctx, store.AssetFilter{Source: name})
+func (s *Service) shrinkVerdict(ctx context.Context, name string, assets []model.AssetInput, preserve func(model.Asset) bool) (string, error) {
+	missing, removable, err := s.st.CountSnapshotMissing(ctx, name, assets, preserve)
 	if err != nil {
 		return "", err
-	}
-	type key struct {
-		kind model.AssetKind
-		key  string
-	}
-	seen := make(map[key]bool, len(assets))
-	for _, a := range assets {
-		seen[key{a.Kind, a.Key}] = true
-	}
-	missing, removable := 0, 0
-	for _, a := range existing {
-		if len(preserve) > 0 && preserve[0] != nil && preserve[0](a) {
-			continue
-		}
-		// Immutable artifact history is additive, so absent artifacts are not
-		// candidates for removal and cannot affect the shrink baseline.
-		if a.Kind == model.KindContainerImage || a.Kind == model.KindPackage {
-			continue
-		}
-		removable++
-		if !seen[key{a.Kind, a.Key}] {
-			missing++
-		}
 	}
 	if missing > s.shrinkMin && float64(missing) > s.shrinkFrac*float64(removable) {
 		return fmt.Sprintf("discovery would remove %d of %d assets (more than %.0f%% and more than %d)",

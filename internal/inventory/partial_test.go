@@ -144,6 +144,9 @@ func TestSuspiciousShrinkRefusesRemoval(t *testing.T) {
 				t.Fatal(err)
 			}
 			prev, _ := st.ListSyncs(ctx)
+			if !prev[0].LastApplied.Equal(prev[0].LastOK) || prev[0].ShrinkGuardActive {
+				t.Fatalf("successful snapshot: %+v", prev[0])
+			}
 			src.d = &source.Discovery{Zones: src.d.Zones, Assets: hosts(tc.keep)}
 			diff, err := svc.Sync(ctx, src)
 			_, live, _ := listLive(ctx, st)
@@ -157,6 +160,17 @@ func TestSuspiciousShrinkRefusesRemoval(t *testing.T) {
 				}
 				if !strings.Contains(syncs[0].Error, "suspicious shrink") || !syncs[0].LastOK.Equal(prev[0].LastOK) {
 					t.Fatalf("sync status = %+v (prev ok %v)", syncs[0], prev[0].LastOK)
+				}
+				if !syncs[0].LastApplied.After(prev[0].LastApplied) || !syncs[0].ShrinkGuardActive {
+					t.Fatalf("guarded snapshot: %+v", syncs[0])
+				}
+				src.err = errors.New("discovery unavailable")
+				if _, err := svc.Sync(ctx, src); err == nil {
+					t.Fatal("expected discovery failure")
+				}
+				failed, err := st.ListSyncs(ctx)
+				if err != nil || failed[0].ShrinkGuardActive || !failed[0].LastApplied.Equal(syncs[0].LastApplied) || !failed[0].LastOK.Equal(prev[0].LastOK) {
+					t.Fatalf("failed source advanced freshness or retained guard status: %+v err=%v", failed, err)
 				}
 				return
 			}

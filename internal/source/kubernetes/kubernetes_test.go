@@ -52,7 +52,7 @@ func node(name string, addrs ...corev1.NodeAddress) *corev1.Node {
 
 func newDyn(objs ...runtime.Object) *dynfake.FakeDynamicClient {
 	return dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
-		map[schema.GroupVersionResource]string{httpRouteGVR: "HTTPRouteList"}, objs...)
+		map[schema.GroupVersionResource]string{httpRouteGVR: "HTTPRouteList", referenceGrantGVR("v1"): "ReferenceGrantList", referenceGrantGVR("v1beta1"): "ReferenceGrantList"}, objs...)
 }
 
 func run(t *testing.T, cs *k8sfake.Clientset, dyn *dynfake.FakeDynamicClient) (*source.Discovery, error) {

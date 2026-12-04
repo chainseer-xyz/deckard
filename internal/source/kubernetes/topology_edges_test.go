@@ -36,7 +36,7 @@ func TestTopologyHTTPRouteBackendsAreNamespaceLocalServices(t *testing.T) {
 		{name: "default Service reference", want: true},
 		{name: "explicit local namespace", fields: map[string]any{"namespace": "web"}, want: true},
 		{name: "explicit core Service", fields: map[string]any{"kind": "Service", "group": ""}, want: true},
-		{name: "cross namespace ungranted", fields: map[string]any{"namespace": "other"}, partial: true},
+		{name: "cross namespace ungranted", fields: map[string]any{"namespace": "other"}},
 		{name: "other API group", fields: map[string]any{"group": "example.com"}},
 		{name: "malformed explicit group", fields: map[string]any{"group": int64(7)}, partial: true},
 		{name: "other object kind", fields: map[string]any{"kind": "Secret"}},

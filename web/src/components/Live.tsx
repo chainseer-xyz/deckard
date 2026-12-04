@@ -28,7 +28,8 @@ export function LiveProvider({ children, enabled = true }: { children: ReactNode
         void qc.invalidateQueries({
           predicate: (q) => {
             const [root, kind] = q.queryKey;
-            if (root === 'me') return false;
+            // Patrol aggregates a full day. Its own timer handles refreshes.
+            if (root === 'me' || root === 'patrol') return false;
             if (kind === 'all') return root === 'findings' ? findings : root === 'assets' ? assets : true;
             return true;
           },

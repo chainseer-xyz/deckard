@@ -151,6 +151,28 @@ export function makeHandlers(state: MockState = { findings: d.makeFindings(), ca
       const since = Date.parse(u.searchParams.get('since') ?? '') || Date.now() - 24 * 3600_000;
       return HttpResponse.json(page(d.changes.filter((e) => Date.parse(e.at) >= since), u));
     }),
+    http.get(`${B}/changes/patrol`, ({ request }) => {
+      const params = new URL(request.url).searchParams;
+      const [end, start] = (params.get('cursor') ?? '').split('.');
+      const until = Number(end) || Date.now();
+      const since = until - 24 * 3_600_000;
+      const offset = Number(start) || 0;
+      const limit = Number(params.get('limit')) || 12;
+      const events = d.changes.filter((e) => Date.parse(e.at) >= since && Date.parse(e.at) <= until);
+      const counts: Record<string, number> = {};
+      for (const event of events) counts[event.type] = (counts[event.type] ?? 0) + 1;
+      const networkKinds = new Set(['zone', 'hostname', 'ip', 'service', 'url']);
+      const network = events.filter((e) => e.type.startsWith('asset_')
+        && (e.data?.scope === 'owned' || e.data?.previous_scope === 'owned')
+        && networkKinds.has(String(e.data.kind)));
+      return HttpResponse.json({
+        since: new Date(since).toISOString(),
+        until: new Date(until).toISOString(),
+        counts,
+        items: network.slice(offset, offset + limit),
+        next_cursor: offset + limit < network.length ? `${until}.${offset + limit}` : undefined,
+      });
+    }),
     http.get(`${B}/events`, () => {
       // Emit a keep-alive then a synthetic change event every 10s.
       const enc = new TextEncoder();

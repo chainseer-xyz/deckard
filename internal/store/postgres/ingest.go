@@ -297,7 +297,7 @@ func ingestAssets(ctx context.Context, tx pgx.Tx, in store.IngestInput) (map[int
 					a, err = scanAsset(tx.QueryRow(ctx, `UPDATE assets a SET scope = $2, last_seen = $3 WHERE a.id = $1 RETURNING `+assetCols,
 						old.ID, in.AssetScope, in.Now))
 					if err == nil && a.Scope != old.Scope {
-						err = addEvent(ctx, tx, "asset_changed", a.Key, assetEventData(a), in.Now)
+						err = addEvent(ctx, tx, "asset_changed", a.Key, assetScopeChangeData(a, old.Scope), in.Now)
 					}
 				}
 				if err != nil {

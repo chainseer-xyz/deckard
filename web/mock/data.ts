@@ -323,6 +323,10 @@ export const sources: SyncStatus[] = [
   },
   { source: 'aws', type: 'aws', last_run: ago(10), last_ok: ago(60 * 30), error: 'AccessDenied: sts:AssumeRole', asset_count: 3, duration_ms: 920 },
   { source: 'azure', type: 'azure', last_run: ago(50), last_ok: ago(50), asset_count: 0, duration_ms: 2100 },
+  {
+    source: 'edge-dns', type: 'cloudflare', last_run: ago(4), last_ok: ago(60 * 30), last_applied: ago(4),
+    shrink_guard_active: true, error: 'suspicious shrink: 15 of 24 assets absent', asset_count: 9, duration_ms: 720,
+  },
   { source: 'gcp', type: 'gcp', last_run: ago(60 * 20), last_ok: ago(60 * 20), asset_count: 0, duration_ms: 3100 },
 ];
 
@@ -337,16 +341,26 @@ export const scans: ScanRun[] = Array.from({ length: 16 }, (_, i) => ({
   error: i === 2 ? 'dial tcp 203.0.113.10:443: i/o timeout' : undefined,
 }));
 
+function inventoryChange(id: number, type: string, assetID: number, minutesAgo: number, previousScope?: Asset['scope']): ChangeEvent {
+  const asset = byId(assetID);
+  return {
+    id, type, subject: asset.key, at: ago(minutesAgo),
+    data: { asset_id: asset.id, kind: asset.kind, scope: asset.scope, previous_scope: previousScope, source: asset.source },
+  };
+}
+
 export const changes: ChangeEvent[] = [
-  { id: 9, type: 'finding_opened', subject: 'dns.takeover on promo.example.com', at: ago(2) },
-  { id: 8, type: 'finding_opened', subject: 'nuclei on www.example.com', at: ago(60 * 5) },
-  { id: 7, type: 'finding_reopened', subject: 'dns.hygiene on example.com', at: ago(60 * 6) },
-  { id: 6, type: 'asset_added', subject: 'hostname staging.example.com', at: ago(15) },
-  { id: 5, type: 'asset_added', subject: 'hostname promo.example.com', at: ago(40) },
-  { id: 4, type: 'finding_resolved', subject: 'net.ports on 203.0.113.10', at: ago(30) },
-  { id: 3, type: 'asset_changed', subject: 'hostname www.example.com', at: ago(90) },
-  { id: 2, type: 'asset_removed', subject: 'hostname old.example.com', at: ago(600) },
-  { id: 1, type: 'finding_opened', subject: 'http.headers on api.example.com', at: ago(60 * 30) },
+  inventoryChange(11, 'asset_changed', 6, 1, 'owned'),
+  { id: 10, type: 'finding_opened', subject: 'promo.example.com', at: ago(2) },
+  inventoryChange(9, 'asset_added', 15, 15),
+  { id: 8, type: 'finding_resolved', subject: '203.0.113.10', at: ago(30) },
+  inventoryChange(7, 'asset_added', 11, 40),
+  inventoryChange(6, 'asset_changed', 2, 90, 'shared'),
+  inventoryChange(5, 'asset_revived', 3, 160),
+  { id: 4, type: 'finding_opened', subject: 'www.example.com', at: ago(60 * 5) },
+  { id: 3, type: 'finding_reopened', subject: 'example.com', at: ago(60 * 6) },
+  inventoryChange(2, 'asset_removed', 4, 600),
+  { id: 1, type: 'finding_opened', subject: 'api.example.com', at: ago(60 * 30) },
 ];
 
 /** CSRF token the mock /me hands out (cookie-session mode). */

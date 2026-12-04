@@ -271,6 +271,7 @@ chart, also set `rbac.topology: true` to grant the additional reads:
 | core | namespace `kube-system` only | `get` |
 | core | pods | `list` |
 | `discovery.k8s.io` | endpointslices | `list` |
+| `gateway.networking.k8s.io` | referencegrants in referenced Service namespaces | `list` |
 
 No Secrets, pod exec/logs or controller-spec permissions are required. Pod read
 access can still reveal literal environment values from the Kubernetes API;
@@ -284,8 +285,11 @@ remain outside the probe inventory. Only repository-qualified runtime manifest
 digests create image links. Tags and bare runtime config digests stay unresolved.
 Running Pods without a pullable manifest identity make topology partial, preserving
 previous registrations. Pending Pods without a pulled image remain metadata-only.
-Cross-namespace HTTPRoute backends remain partial until ReferenceGrant validation
-exists. Deployment/CronJob ancestors are not inferred from ReplicaSet/Job names.
+For a cross-namespace HTTPRoute backend, Deckard records the configured hostname-to-Service
+relationship only when a ReferenceGrant in the Service namespace permits it and the Service
+port exists. A failed grant lookup makes discovery partial. A complete lookup without a
+matching grant removes the obsolete relationship during reconciliation.
+Deployment/CronJob ancestors are not inferred from ReplicaSet/Job names.
 
 ### BBOT report source
 

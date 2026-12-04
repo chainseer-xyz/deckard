@@ -290,6 +290,7 @@ func (s *Server) routes() *chi.Mux {
 				r.Get("/assessments/{session}", s.getAssessment)
 				r.Get("/scans", s.listScans)
 				r.Get("/changes", s.changes)
+				r.Get("/changes/patrol", s.patrolChanges)
 
 				r.Group(func(r chi.Router) {
 					r.Use(s.csrf)

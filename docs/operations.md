@@ -400,6 +400,8 @@ ships ready-made rules (all metrics below exist in the binary):
 
 | Rule | Fires when | Threshold |
 | --- | --- | --- |
+| `DeckardSourceSyncStale` | No new inventory from a configured source | Three source intervals, then a 10-minute hold |
+| `DeckardInventoryRetirementsHeld` | The latest applied snapshot retained assets after a suspicious shrink | 10 minutes. Open Sources to review the proposed removals and compare them with the live source. |
 | `DeckardNucleiTemplatesStale` | `deckard_nuclei_templates_age_seconds` exceeds `deckard_nuclei_templates_max_age_warn_seconds` | `nuclei.update.max_age_warn` (default 72h), read from deckard itself |
 | `DeckardNucleiTemplateUpdatesFailing` | 3+ failed template updates in 6h and none succeeded | tunable; the update interval is 6h |
 | `DeckardNucleiTemplatesNeverLoaded` | update errors and no `deckard_nuclei_template_count` series | |

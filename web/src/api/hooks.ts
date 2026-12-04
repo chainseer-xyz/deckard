@@ -32,8 +32,13 @@ export const useCollectors = (limit = 50, offset = 0) =>
   useQuery({ queryKey: ['collectors', limit, offset], queryFn: () => api.collectors(limit, offset) });
 export const useScans = (limit: number, offset: number) =>
   useQuery({ queryKey: ['scans', limit, offset], queryFn: () => api.scans(limit, offset) });
-export const useChanges = (limit = 15) =>
-  useQuery({ queryKey: ['changes', limit], queryFn: () => api.changes(limit) });
+export const usePatrol = (cursor?: string) =>
+  useQuery({
+    queryKey: ['patrol', cursor],
+    queryFn: ({ signal }) => api.patrol(cursor, signal),
+    staleTime: cursor ? Infinity : 60_000,
+    refetchInterval: cursor ? false : 60_000,
+  });
 
 /** Total matching findings, using a one-row page. */
 export const useFindingTotal = (p: Omit<FindingsParams, 'limit' | 'offset'>, enabled = true) =>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { changeSummary, newBySeverity, scanSummary } from './dashboard';
-import type { ChangeEvent, Finding, ScanRun } from '../api/types';
+import { newBySeverity, scanSummary } from './dashboard';
+import type { Finding, ScanRun } from '../api/types';
 
 const NOW = Date.parse('2026-10-02T12:00:00Z');
 const minsAgo = (m: number) => new Date(NOW - m * 60_000).toISOString();
@@ -21,16 +21,6 @@ describe('scanSummary', () => {
   });
   it('copes with no scans', () => {
     expect(scanSummary([], 500, NOW)).toEqual({ lastHour: 0, atLeast: false, lastRun: undefined, lastFailure: undefined });
-  });
-});
-
-describe('changeSummary', () => {
-  it('counts the feed by event type', () => {
-    const ev = (type: string) => ({ id: 1, type, subject: '', at: '' }) as ChangeEvent;
-    const s = changeSummary(
-      ['finding_opened', 'finding_opened', 'finding_reopened', 'finding_resolved', 'asset_added', 'asset_removed', 'asset_changed', 'weird'].map(ev),
-    );
-    expect(s).toEqual({ opened: 2, reopened: 1, resolved: 1, assetsAdded: 1, assetsRemoved: 1, assetsChanged: 1, total: 8 });
   });
 });
 

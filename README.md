@@ -106,7 +106,7 @@ Deckard keeps re-evaluating the inventory and retains enough history to distingu
   <img src="docs/img/dashboard.png" alt="Deckard dashboard showing findings by severity, items needing attention and inventory source health" width="92%">
 </p>
 
-The dashboard puts urgent findings and source health first. A partial source sync is visible and cannot remove assets from the inventory.
+The dashboard shows urgent findings, source health and the last 24 hours of changes to owned network assets. Open a hostname, IP, zone, service or URL to inspect its history. The feed includes removals, reappearances and changes in ownership. Daily counts cover inventory and finding activity across all scopes.
 
 <table>
   <tr>

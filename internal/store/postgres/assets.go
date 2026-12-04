@@ -464,6 +464,16 @@ func assetEventData(a model.Asset) map[string]any {
 	return map[string]any{"kind": string(a.Kind), "source": a.Source, "scope": string(a.Scope), "zone": a.Zone, "reporters": a.Reporters}
 }
 
+// Include the previous class only when a live asset actually crossed scopes.
+// Additions, revivals and metadata-only changes carry no inferred history.
+func assetScopeChangeData(a model.Asset, previous model.ScopeClass) map[string]any {
+	data := assetEventData(a)
+	if a.Scope != previous {
+		data["previous_scope"] = string(previous)
+	}
+	return data
+}
+
 // normalizeAttrs round-trips through JSON so comparisons match what Postgres
 // returns (numbers become float64, nil becomes empty).
 func normalizeAttrs(m map[string]any) (map[string]any, error) {
@@ -655,7 +665,7 @@ func upsertAssets(ctx context.Context, tx pgx.Tx, mode upsertMode, snap string, 
 			err = addEvent(ctx, tx, "asset_revived", upd.Key, assetEventData(upd), now)
 		case changed:
 			diff.Changed = append(diff.Changed, upd)
-			err = addEvent(ctx, tx, "asset_changed", upd.Key, assetEventData(upd), now)
+			err = addEvent(ctx, tx, "asset_changed", upd.Key, assetScopeChangeData(upd, old.Scope), now)
 		}
 		if err != nil {
 			return diff, nil, err

@@ -109,7 +109,7 @@ func TestIntegrationImportPreservesAuthorityScopeAndPartialLifecycle(t *testing.
 		t.Fatal(err)
 	}
 	for _, status := range syncs {
-		if status.Source == "remote-recon" && (status.Type != "bbot" || status.LastOK.IsZero() || status.Error != "" || !strings.Contains(status.Warning, "non-authoritative")) {
+		if status.Source == "remote-recon" && (status.Type != "bbot" || status.LastOK.IsZero() || !status.LastApplied.Equal(status.LastOK) || status.ShrinkGuardActive || status.Error != "" || !strings.Contains(status.Warning, "non-authoritative")) {
 			t.Fatalf("partial source health missing: %+v", status)
 		}
 	}

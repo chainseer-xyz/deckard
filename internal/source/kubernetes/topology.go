@@ -48,7 +48,7 @@ func (s *Source) discoverTopology(ctx context.Context, b *builder, c Cluster, se
 		}
 	}
 	linkIngressBackends(b, ingresses, serviceObjects, serviceKeys)
-	linkHTTPRouteBackends(b, routes, serviceObjects, serviceKeys)
+	linkHTTPRouteBackends(ctx, b, c, routes, serviceObjects, serviceKeys)
 
 	var pods []corev1.Pod
 	if err := paginate(func(opts metav1.ListOptions) (string, error) {
@@ -316,7 +316,8 @@ func linkIngressService(b *builder, host, namespace string, backend *networkingv
 	}
 }
 
-func linkHTTPRouteBackends(b *builder, routes []unstructured.Unstructured, services map[namespacedName]corev1.Service, keys map[namespacedName]string) {
+func linkHTTPRouteBackends(ctx context.Context, b *builder, c Cluster, routes []unstructured.Unstructured, services map[namespacedName]corev1.Service, keys map[namespacedName]string) {
+	grants := make(namespaceGrants)
 	for _, route := range routes {
 		hosts, _, _ := unstructured.NestedStringSlice(route.Object, "spec", "hostnames")
 		rules, _, err := unstructured.NestedSlice(route.Object, "spec", "rules")
@@ -347,12 +348,17 @@ func linkHTTPRouteBackends(b *builder, routes []unstructured.Unstructured, servi
 				if backend == nil {
 					continue
 				}
-				if namespace != "" && namespace != route.GetNamespace() {
-					b.skip(fmt.Sprintf("HTTPRoute %s/%s: cross-namespace backend %s requires ReferenceGrant verification; skipped", route.GetNamespace(), route.GetName(), namespace))
+				if namespace == "" {
+					namespace = route.GetNamespace()
+				}
+				if _, exists := services[namespacedName{namespace, backend.Name}]; !exists {
+					continue
+				}
+				if namespace != route.GetNamespace() && !grants.permits(ctx, b, c, route.GetNamespace(), namespace, backend.Name) {
 					continue
 				}
 				for _, host := range hosts {
-					linkIngressService(b, normalizeHost(host), route.GetNamespace(), backend, services, keys)
+					linkIngressService(b, normalizeHost(host), namespace, backend, services, keys)
 				}
 			}
 		}
