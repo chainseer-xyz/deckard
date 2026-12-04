@@ -9,7 +9,11 @@ import tempfile
 import unittest
 
 
-LIBRARY_FLOORS = {"git": "2.54.1-r0", "git-init-template": "2.54.1-r0", "libexpat": "2.9.0-r0", "brotli-libs": "1.2.1-r0", "libcurl": "8.23.0-r0"}
+LIBRARY_FLOORS = {
+    "git": "2.54.1-r0", "git-init-template": "2.54.1-r0", "libexpat": "2.9.0-r0",
+    "brotli-libs": "1.2.1-r0", "libcurl": "8.23.0-r0",
+    "busybox": "1.37.0-r32", "busybox-binsh": "1.37.0-r32", "ssl_client": "1.37.0-r32",
+}
 
 
 def require_fixed_compiler(metadata):
