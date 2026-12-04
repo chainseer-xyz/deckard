@@ -84,6 +84,26 @@ func (s *Store) UpsertSnapshot(context.Context, string, []store.AssetUpsert, []m
 	return store.InventoryDiff{}, nil
 }
 
+func (s *Store) CountSnapshotMissing(_ context.Context, source string, observed []model.AssetInput, preserve func(model.Asset) bool) (int, int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seen := make(map[[2]string]bool, len(observed))
+	for _, a := range observed {
+		seen[[2]string{string(a.Kind), a.Key}] = true
+	}
+	var missing, eligible int
+	for _, a := range s.Assets {
+		if a.RemovedAt != nil || !assetHasSource(a, source) || a.Kind == model.KindContainerImage || a.Kind == model.KindPackage || (preserve != nil && preserve(a)) {
+			continue
+		}
+		eligible++
+		if !seen[[2]string{string(a.Kind), a.Key}] {
+			missing++
+		}
+	}
+	return missing, eligible, nil
+}
+
 func (s *Store) AddDiscovered(context.Context, []store.AssetUpsert, []model.RelationInput, time.Time) (store.InventoryDiff, error) {
 	return store.InventoryDiff{}, nil
 }

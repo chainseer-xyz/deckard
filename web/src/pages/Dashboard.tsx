@@ -1,25 +1,15 @@
 import { Link } from 'react-router-dom';
-import { useChanges, useScans, useSources, useStats } from '../api/hooks';
+import { useScans, useSources, useStats } from '../api/hooks';
 import { SEVERITIES } from '../api/types';
 import type { Severity, SyncStatus } from '../api/types';
+import { PerimeterPatrol } from '../components/PerimeterPatrol';
 import { NeedsAttentionList } from '../components/NeedsAttention';
-import { SourceStatus } from '../components/SourceHealth';
+import { SourceReason, SourceStatus, SourceTiming } from '../components/SourceHealth';
 import { Card, Empty, ErrorBox, PageHeader, SeverityBadge } from '../components/ui';
-import { changeSummary, scanSummary } from '../lib/dashboard';
-import { absTime, fmtDuration, isPartialSync, relTime, syncHealth, titleCase } from '../lib/format';
+import { scanSummary } from '../lib/dashboard';
+import { absTime, fmtDuration, isPartialSync, relTime, syncHealth } from '../lib/format';
 import type { Tally } from '../lib/triage';
 import { useDashboardFindings } from './useDashboardFindings';
-
-const EVENT_LABEL: Record<string, string> = {
-  asset_added: 'Asset added',
-  asset_removed: 'Asset removed',
-  asset_changed: 'Asset changed',
-  asset_revived: 'Asset revived',
-  finding_opened: 'Finding opened',
-  finding_resolved: 'Finding resolved',
-  finding_reopened: 'Finding reopened',
-};
-export const eventLabel = (t: string) => EVENT_LABEL[t] ?? titleCase(t);
 
 /** Reserves its final height while loading so the page does not jump. */
 function Skeleton({ rows, rowClass = 'h-12' }: { rows: number; rowClass?: string }) {
@@ -111,7 +101,7 @@ function SourceStrip({ items, now }: { items: SyncStatus[]; now: number }) {
     <ul className="grid gap-2 p-3 sm:grid-cols-2 lg:grid-cols-3">
       {items.map((s) => {
         const h = syncHealth(s, now);
-        const border = h === 'failing' ? 'border-bad' : h === 'stale' || isPartialSync(s) ? 'border-warn' : 'border-line';
+        const border = h === 'failing' ? 'border-bad' : h === 'stale' || s.shrink_guard_active || isPartialSync(s) ? 'border-warn' : 'border-line';
         return (
           <li key={s.source} className={`min-h-24 rounded-md border bg-surface p-2.5 text-sm ${border}`}>
             <div className="flex flex-wrap items-center justify-between gap-1">
@@ -119,16 +109,11 @@ function SourceStrip({ items, now }: { items: SyncStatus[]; now: number }) {
               <SourceStatus s={s} now={now} />
             </div>
             <div className="mt-1 text-xs text-muted">
-              <span title={absTime(s.last_ok)}>last successful sync {relTime(s.last_ok, now)}</span>
+              <SourceTiming s={s} now={now} />
               {' · '}
               {s.asset_count} assets
             </div>
-            {s.error && <p className="mt-1 break-words text-xs text-bad">{s.error}</p>}
-            {s.warning && !s.error && (
-              <p className="mt-1 break-words text-xs text-warn">
-                {s.warning}
-              </p>
-            )}
+            {(s.error || s.warning) && <p className="mt-1 break-words text-xs"><SourceReason s={s} /></p>}
           </li>
         );
       })}
@@ -142,11 +127,9 @@ export default function Dashboard() {
   const now = Date.now();
   const stats = useStats();
   const { attention: open, zones, checks, freshCounts: fresh, zoneTallies, checkTallies } = useDashboardFindings(now);
-  const changes = useChanges(500);
   const sources = useSources();
   const scans = useScans(SCAN_WINDOW, 0);
 
-  const feed = changes.data ? changeSummary(changes.data.items) : undefined;
   const scan = scans.data ? scanSummary(scans.data.items, SCAN_WINDOW, now) : undefined;
 
   return (
@@ -172,22 +155,7 @@ export default function Dashboard() {
           <SeverityTiles counts={stats.data?.findings_by_severity} fresh={fresh} loading={stats.isLoading} />
         )}
 
-        <Card title="Last 24 hours">
-          <p className="min-h-10 px-3 py-2 text-sm" aria-live="polite">
-            {changes.isLoading && <span className="text-muted">Loading…</span>}
-            {changes.isError && <span className="text-bad">Could not load the change feed.</span>}
-            {feed &&
-              (feed.total === 0 ? (
-                <span className="text-muted">No changes in the last 24 hours.</span>
-              ) : (
-                <>
-                  <b>{feed.opened}</b> findings opened · <b>{feed.reopened}</b> reopened · <b>{feed.resolved}</b> resolved ·{' '}
-                  <b>{feed.assetsAdded}</b> assets added · <b>{feed.assetsRemoved}</b> removed · <b>{feed.assetsChanged}</b> changed
-                  {feed.total >= 500 && <span className="text-muted"> (feed capped at 500 events)</span>}
-                </>
-              ))}
-          </p>
-        </Card>
+        <PerimeterPatrol now={now} />
 
         <div className="grid gap-4 lg:grid-cols-2">
           <Card title="Top zones by open findings above low">
@@ -268,39 +236,16 @@ export default function Dashboard() {
           </div>
         </Card>
 
-        <div className="grid gap-4 lg:grid-cols-2">
-          <Card title="Recent changes" right={<span className="text-xs text-muted">live</span>}>
-            <div className="min-h-40">
-              {changes.isLoading && <Skeleton rows={4} rowClass="h-8" />}
-              {changes.isError && <ErrorBox error={changes.error} />}
-              {changes.data && changes.data.items.length === 0 && <Empty>No changes in the last 24 hours.</Empty>}
-              <ul className="divide-y divide-line">
-                {/* the feed is newest first */}
-                {changes.data?.items.slice(0, 8).map((e) => (
-                  <li key={e.id} className="flex items-baseline gap-2 px-3 py-1.5 text-sm">
-                    <span className="w-32 shrink-0 text-xs font-medium">{eventLabel(e.type)}</span>
-                    <span className="min-w-0 flex-1 truncate font-mono text-xs" title={e.subject}>
-                      {e.subject}
-                    </span>
-                    <time className="shrink-0 text-xs text-muted" dateTime={e.at} title={absTime(e.at)}>
-                      {relTime(e.at, now)}
-                    </time>
-                  </li>
-                ))}
-              </ul>
-            </div>
+        <div className="grid gap-4 sm:grid-cols-3">
+          <Card title="Assets by kind">
+            <Counts data={stats.data?.assets_by_kind ?? {}} hrefFor={(k) => `/inventory?kind=${k}`} />
           </Card>
-          <div className="grid gap-4 sm:grid-cols-3 lg:grid-cols-1 xl:grid-cols-3">
-            <Card title="Assets by kind">
-              <Counts data={stats.data?.assets_by_kind ?? {}} hrefFor={(k) => `/inventory?kind=${k}`} />
-            </Card>
-            <Card title="Assets by source">
-              <Counts data={stats.data?.assets_by_source ?? {}} hrefFor={(k) => `/inventory?source=${encodeURIComponent(k)}`} />
-            </Card>
-            <Card title="Assets by scope">
-              <Counts data={stats.data?.assets_by_scope ?? {}} hrefFor={(k) => `/inventory?scope=${k}`} />
-            </Card>
-          </div>
+          <Card title="Assets by source">
+            <Counts data={stats.data?.assets_by_source ?? {}} hrefFor={(k) => `/inventory?source=${encodeURIComponent(k)}`} />
+          </Card>
+          <Card title="Assets by scope">
+            <Counts data={stats.data?.assets_by_scope ?? {}} hrefFor={(k) => `/inventory?scope=${k}`} />
+          </Card>
         </div>
       </div>
     </>

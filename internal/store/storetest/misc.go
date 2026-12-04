@@ -124,7 +124,7 @@ func testSyncsScans(t *testing.T, f Factory) {
 		if len(got) != 2 || got[0].Source != "cf" || got[1].Source != "r53" {
 			t.Fatalf("syncs = %+v", got)
 		}
-		if c := got[0]; c.Type != "cloudflare" || c.AssetCount != 12 || c.DurationMS != 25 || !c.LastRun.Equal(at(2)) || !c.LastOK.Equal(at(2)) || c.Error != "" {
+		if c := got[0]; c.Type != "cloudflare" || c.AssetCount != 12 || c.DurationMS != 25 || !c.LastRun.Equal(at(2)) || !c.LastOK.Equal(at(2)) || !c.LastApplied.Equal(at(2)) || c.Error != "" {
 			t.Errorf("cf = %+v", c)
 		}
 		// A failed run records the error and keeps the last success time.
@@ -132,6 +132,13 @@ func testSyncsScans(t *testing.T, f Factory) {
 		got, _ = e.s.ListSyncs(e.ctx)
 		if c := got[0]; c.Error != "boom" || !c.LastRun.Equal(at(3)) || !c.LastOK.Equal(at(2)) {
 			t.Errorf("after failure cf = %+v", c)
+		}
+		// A snapshot that started before the failure can still commit positive
+		// inventory afterward. Preserve the newest attempt and both watermarks.
+		rec(store.SyncStatus{Source: "cf", Type: "cloudflare", LastRun: at(2), LastApplied: at(4), ShrinkGuardActive: true, Error: "suspicious shrink"})
+		got, _ = e.s.ListSyncs(e.ctx)
+		if c := got[0]; c.Error != "boom" || c.ShrinkGuardActive || !c.LastRun.Equal(at(3)) || !c.LastApplied.Equal(at(4)) || !c.LastOK.Equal(at(2)) {
+			t.Errorf("late guarded result overwrote a newer failure: %+v", c)
 		}
 	})
 

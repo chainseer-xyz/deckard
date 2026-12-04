@@ -47,16 +47,17 @@ export const isPartialSync = (s: { warning?: string }): boolean => !!s.warning;
 
 export type SyncHealth = 'ok' | 'stale' | 'failing' | 'never';
 
-/** A source is failing if its last run errored, stale if it has not succeeded recently. */
+/** An applied snapshot can still hold retirements. Only unguarded errors indicate a failed attempt. */
 export function syncHealth(
-  s: { last_ok: string; error?: string; expected_interval_seconds?: number },
+  s: { last_ok: string; last_applied?: string; shrink_guard_active?: boolean; error?: string; expected_interval_seconds?: number },
   now = Date.now(),
 ): SyncHealth {
-  if (s.error) return 'failing';
-  if (isZeroTime(s.last_ok)) return 'never';
+  if (s.error && !s.shrink_guard_active) return 'failing';
+  const updated = s.last_applied && !isZeroTime(s.last_applied) ? s.last_applied : s.last_ok;
+  if (isZeroTime(updated)) return 'never';
   const expected = s.expected_interval_seconds;
   const staleAfter = expected && expected > 0 ? 3 * expected * 1000 : STALE_AFTER_MS;
-  if (now - Date.parse(s.last_ok) > staleAfter) return 'stale';
+  if (now - Date.parse(updated) > staleAfter) return 'stale';
   return 'ok';
 }
 

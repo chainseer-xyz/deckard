@@ -73,10 +73,36 @@ describe('Dashboard', () => {
     expect(screen.getByLabelText('1 open info findings')).toBeInTheDocument();
   });
 
-  it('shows change-feed counts for the last 24h', async () => {
+  it('keeps full-window totals and walks owned network changes independently of finding volume', async () => {
+    const window = { since: '2026-10-01T12:00:00Z', until: '2026-10-02T12:00:00Z' };
+    const counts = { finding_opened: 1327, asset_added: 23, asset_revived: 5 };
+    const observed = { at: window.until, data: { kind: 'hostname', source: 'dns' } };
+    const first = { ...observed, id: 22, type: 'asset_revived', subject: 'back.example.com', data: { ...observed.data, asset_id: 44, previous_scope: 'shared', scope: 'owned' } };
+    const second = {
+      ...observed, id: 20, type: 'asset_changed', subject: 'gone.example.com',
+      data: { ...observed.data, previous_scope: 'owned', scope: 'excluded' },
+    };
+    server.use(http.get('*/api/v1/changes/patrol', ({ request }) => {
+      const cursor = new URL(request.url).searchParams.get('cursor');
+      if (cursor && cursor !== 'next-part') return new HttpResponse(null, { status: 400 });
+      return HttpResponse.json({ ...window, counts, items: [cursor ? second : first], next_cursor: cursor ? undefined : 'next-part' });
+    }));
+    const user = userEvent.setup();
     renderRoute(<Dashboard />);
-    const card = await screen.findByRole('region', { name: 'Last 24 hours' });
-    await waitFor(() => expect(card).toHaveTextContent('2 findings opened · 1 reopened · 1 resolved · 2 assets added · 1 removed · 1 changed'));
+    const patrol = within(await screen.findByRole('region', { name: 'Owned network changes' }));
+    expect(await patrol.findByRole('link', { name: first.subject })).toHaveAttribute('href', '/assets/44');
+    expect(patrol.getByText('Reappeared')).toBeVisible();
+    expect(patrol.getByText('Scope changed from shared to owned')).toBeVisible();
+    const totals = within(await screen.findByRole('region', { name: 'All changes in 24 hours' }));
+    expect(totals.getByText('Opened').nextElementSibling).toHaveTextContent((1327).toLocaleString());
+    expect(totals.getByText('Reappeared').nextElementSibling).toHaveTextContent('5');
+    await user.click(patrol.getByRole('button', { name: 'Older' }));
+    expect(await patrol.findByText(second.subject)).toBeVisible();
+    expect(patrol.getByText('Scope changed from owned to excluded')).toBeVisible();
+    expect(patrol.queryByRole('link')).toBeNull();
+    expect(patrol.queryByRole('button', { name: 'Older' })).toBeNull();
+    await user.click(patrol.getByRole('button', { name: 'Newest' }));
+    expect(await patrol.findByRole('link', { name: first.subject })).toBeVisible();
   });
 
   it('ranks the top zones and checks above low and links them to filtered findings', async () => {
@@ -102,6 +128,12 @@ describe('Dashboard', () => {
     expect(within(card('cloudflare')).getByText(/last successful sync 4m ago/)).toBeInTheDocument();
     expect(within(card('gcp')).getByText('Stale')).toBeInTheDocument();
     expect(card('gcp').className).toContain('border-warn');
+    const held = within(card('edge-dns'));
+    expect(held.getByText('Retirements held')).toBeVisible();
+    expect(held.getByText('inventory applied 4m ago')).toBeVisible();
+    expect(held.getByText(/15 of 24 assets absent/)).toBeVisible();
+    expect(held.queryByText('Failing')).toBeNull();
+    expect(held.queryByText('Stale')).toBeNull();
     expect(within(card('azure')).getByText('Stale')).toBeInTheDocument(); // 50m > 3 x 10m
     expect(within(card('aws')).getByText('Failing')).toBeInTheDocument();
     expect(within(card('aws')).getByText(/AccessDenied/)).toBeInTheDocument();
@@ -122,13 +154,13 @@ describe('Dashboard', () => {
       http.get('*/api/v1/findings', () => HttpResponse.json({ items: [], total: 0, limit: 500, offset: 0 })),
       http.get('*/api/v1/sources', () => HttpResponse.json({ items: [], total: 0, limit: 50, offset: 0 })),
       http.get('*/api/v1/scans', () => HttpResponse.json({ items: [], total: 0, limit: 500, offset: 0 })),
-      http.get('*/api/v1/changes', () => HttpResponse.json({ items: [], total: 0, limit: 500, offset: 0 })),
+      http.get('*/api/v1/changes/patrol', () => HttpResponse.json({ items: [], counts: {}, since: '', until: '' })),
     );
     renderRoute(<Dashboard />);
     expect(await screen.findByText(/Nothing needs attention/)).toBeInTheDocument();
     expect(await screen.findByText(/No sources configured/)).toBeInTheDocument();
     expect(await screen.findByText(/No scans have completed yet/)).toBeInTheDocument();
-    expect((await screen.findAllByText('No changes in the last 24 hours.')).length).toBe(2);
+    expect(await screen.findByText('No owned network assets changed in this period.')).toBeVisible();
     expect((await screen.findAllByText('No open findings above low severity.')).length).toBe(2);
   });
 
@@ -616,6 +648,10 @@ describe('Sources & scans', () => {
     let synced = '';
     server.use(http.post('*/api/v1/sources/:name/sync', ({ params }) => { synced = String(params.name); return HttpResponse.json({}, { status: 202 }); }));
     renderRoute(<Sources />, '/sources');
+    const held = within(await screen.findByRole('row', { name: /edge-dns/ }));
+    expect(held.getByText('Retirements held')).toBeVisible();
+    expect(held.getByText('inventory applied 4m ago')).toBeVisible();
+    expect(held.getByText(/15 of 24 assets absent/)).toBeVisible();
     expect(await screen.findByText('AccessDenied: sts:AssumeRole')).toBeInTheDocument();
     expect(await screen.findByText(/dial tcp 203.0.113.10:443/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Sync aws now' }));

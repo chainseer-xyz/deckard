@@ -61,21 +61,38 @@ func (s *Store) SaveBaseline(ctx context.Context, b store.Baseline) error {
 }
 
 func (s *Store) RecordSync(ctx context.Context, st store.SyncStatus) error {
-	var lastOK *time.Time
-	if !st.LastOK.IsZero() {
-		lastOK = &st.LastOK
+	nullable := func(t time.Time) *time.Time {
+		if t.IsZero() {
+			return nil
+		}
+		return &t
 	}
-	// A failed run reports no LastOK; keep the previous success time.
-	_, err := s.pool.Exec(ctx, `INSERT INTO syncs (source, type, last_run, last_ok, error, warning, asset_count, duration_ms) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		ON CONFLICT (source) DO UPDATE SET type = EXCLUDED.type, last_run = EXCLUDED.last_run,
-			last_ok = COALESCE(EXCLUDED.last_ok, syncs.last_ok), error = EXCLUDED.error, warning = EXCLUDED.warning,
-			asset_count = EXCLUDED.asset_count, duration_ms = EXCLUDED.duration_ms`,
-		st.Source, st.Type, st.LastRun, lastOK, st.Error, st.Warning, st.AssetCount, st.DurationMS)
+	var guardedRun *time.Time
+	if st.ShrinkGuardActive {
+		guardedRun = &st.LastRun
+	}
+	_, err := s.pool.Exec(ctx, `INSERT INTO syncs (source, type, last_run, last_ok, error, warning, asset_count, duration_ms, last_applied, last_guarded_run)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		ON CONFLICT (source) DO UPDATE SET
+			last_ok = GREATEST(EXCLUDED.last_ok, syncs.last_ok),
+			last_applied = GREATEST(EXCLUDED.last_applied, syncs.last_applied),
+			(type, last_run, error, warning, asset_count, duration_ms, last_guarded_run) = (
+				SELECT EXCLUDED.type, EXCLUDED.last_run, EXCLUDED.error, EXCLUDED.warning,
+				       EXCLUDED.asset_count, EXCLUDED.duration_ms, EXCLUDED.last_guarded_run
+				 WHERE EXCLUDED.last_run >= syncs.last_run
+				UNION ALL
+				SELECT syncs.type, syncs.last_run, syncs.error, syncs.warning,
+				       syncs.asset_count, syncs.duration_ms, syncs.last_guarded_run
+				 WHERE EXCLUDED.last_run < syncs.last_run)`,
+		st.Source, st.Type, st.LastRun, nullable(st.LastOK), st.Error, st.Warning, st.AssetCount, st.DurationMS, nullable(st.LastApplied), guardedRun)
 	return err
 }
 
 func (s *Store) ListSyncs(ctx context.Context) ([]store.SyncStatus, error) {
-	rows, err := s.pool.Query(ctx, `SELECT source, type, last_run, last_ok, error, warning, asset_count, duration_ms FROM syncs ORDER BY source`)
+	// Older writers only update last_ok and last_run. A successful sync always
+	// applied inventory, and a newer attempt supersedes a previous guard status.
+	rows, err := s.pool.Query(ctx, `SELECT source, type, last_run, last_ok, error, warning, asset_count, duration_ms,
+		GREATEST(last_applied, last_ok), COALESCE(last_guarded_run = last_run, false) FROM syncs ORDER BY source`)
 	if err != nil {
 		return nil, err
 	}
@@ -83,12 +100,15 @@ func (s *Store) ListSyncs(ctx context.Context) ([]store.SyncStatus, error) {
 	var out []store.SyncStatus
 	for rows.Next() {
 		var st store.SyncStatus
-		var lastOK *time.Time
-		if err := rows.Scan(&st.Source, &st.Type, &st.LastRun, &lastOK, &st.Error, &st.Warning, &st.AssetCount, &st.DurationMS); err != nil {
+		var lastOK, lastApplied *time.Time
+		if err := rows.Scan(&st.Source, &st.Type, &st.LastRun, &lastOK, &st.Error, &st.Warning, &st.AssetCount, &st.DurationMS, &lastApplied, &st.ShrinkGuardActive); err != nil {
 			return nil, err
 		}
 		if lastOK != nil {
 			st.LastOK = *lastOK
+		}
+		if lastApplied != nil {
+			st.LastApplied = *lastApplied
 		}
 		out = append(out, st)
 	}

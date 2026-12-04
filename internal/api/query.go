@@ -132,9 +132,13 @@ func (q *query) posInt64(name string) int64 {
 }
 
 func (q *query) limit() int {
+	return q.limitOr(defaultLimit)
+}
+
+func (q *query) limitOr(fallback int) int {
 	s, ok := q.single("limit")
 	if !ok {
-		return defaultLimit
+		return fallback
 	}
 	n, err := strconv.Atoi(s)
 	if err != nil || n < 1 || n > maxLimit {

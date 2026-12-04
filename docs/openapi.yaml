@@ -591,6 +591,29 @@ paths:
                       items: {type: array, items: {$ref: '#/components/schemas/Event'}}
         '400': {$ref: '#/components/responses/Error'}
         '401': {$ref: '#/components/responses/Error'}
+  /api/v1/changes/patrol:
+    get:
+      summary: Daily change counts and owned network inventory activity
+      description: Counts include all inventory and finding events during the rolling 24-hour window. Items include only changes to zones, hostnames, IPs, services and URLs owned at the time of the event or recorded as leaving owned scope. Events predating transition recording have only their resulting scope. The cursor retains the window and continues in descending event time and ID order.
+      parameters:
+        - {name: cursor, in: query, schema: {type: string}, description: Pass next_cursor from the preceding page}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500, default: 12}}
+      responses:
+        '200':
+          description: Daily counts by event type and a page of owned network asset events
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [since, until, counts, items]
+                properties:
+                  since: {type: string, format: date-time}
+                  until: {type: string, format: date-time}
+                  counts: {type: object, additionalProperties: {type: integer, format: int64}}
+                  items: {type: array, items: {$ref: '#/components/schemas/Event'}}
+                  next_cursor: {type: string}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
   /api/v1/events:
     get:
       summary: Server-sent change stream
@@ -960,6 +983,8 @@ components:
         type: {type: string}
         last_run: {type: string, format: date-time}
         last_ok: {type: string, format: date-time}
+        last_applied: {type: string, format: date-time, description: "Most recent committed source snapshot, including positive observations retained when retirement was held"}
+        shrink_guard_active: {type: boolean, description: The latest source attempt applied observations and held unusually large retirements for review}
         error: {type: string, description: Present when the last run failed}
         warning:
           type: string

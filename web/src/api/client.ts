@@ -16,6 +16,7 @@ import type {
   Graph,
   Me,
   Page,
+  PatrolPage,
   ScanRun,
   Stats,
   SyncStatus,
@@ -279,6 +280,8 @@ export const api = {
   sources: () => request<Page<SyncStatus>>('/sources'),
   collectors: (limit = 50, offset = 0) => request<Page<CollectorState>>('/collectors', { query: { limit, offset } }),
   scans: (limit = 50, offset = 0) => request<Page<ScanRun>>('/scans', { query: { limit, offset } }),
+  patrol: (cursor?: string, signal?: AbortSignal) =>
+    request<PatrolPage>('/changes/patrol', { query: { cursor }, signal }),
   changes: (limit = 25, since?: string) =>
     request<Page<ChangeEvent>>('/changes', { query: { limit, since } }),
 };

@@ -1,6 +1,41 @@
 rule_files: [prometheus-rules.yml]
 evaluation_interval: 1m
 tests:
+  - name: guarded inventory remains fresh and reports retirements until recovery
+    interval: 1m
+    input_series:
+      - series: deckard_source_expected_interval_seconds{source="cluster"}
+        values: 300+0x90
+      - series: deckard_source_last_success_timestamp{source="cluster"}
+        values: 1+0x90
+      - series: deckard_source_last_applied_timestamp{source="cluster"}
+        values: 1+60x60 3601+0x30
+      - series: deckard_source_shrink_guard_active{source="cluster"}
+        values: 1+0x60 0+0x30
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: DeckardSourceSyncStale
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: DeckardSourceNeverSynced
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: DeckardInventoryRetirementsHeld
+        exp_alerts:
+          - exp_labels: {source: cluster, severity: warning}
+            exp_annotations:
+              summary: Deckard held inventory retirements for cluster
+              description: New observations were applied. Open Sources for the proposed removal count. Compare source scope and permissions with live inventory before accepting the shrink.
+      - eval_time: 90m
+        alertname: DeckardInventoryRetirementsHeld
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: DeckardSourceSyncStale
+        exp_alerts:
+          - exp_labels: {source: cluster, severity: high}
+            exp_annotations:
+              summary: deckard source cluster missed three configured sync or report intervals
+              description: Inventory from cluster is stale, so new assets are not being scanned.
   - name: expansion and housekeeping queues do not require native scan progress
     interval: 1m
     input_series:

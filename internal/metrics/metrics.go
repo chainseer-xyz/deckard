@@ -269,6 +269,8 @@ var (
 	descCleanScan   = prometheus.NewDesc("deckard_scan_last_success_timestamp", "Completion time of the most recently started successful stored scan.", nil, nil)
 	descSyncWarning = prometheus.NewDesc("deckard_source_sync_warning", "One when the latest source sync recorded a coverage warning.", []string{"source"}, nil)
 	descLastOK      = prometheus.NewDesc("deckard_source_last_success_timestamp", "Unix time of the last successful sync per source.", []string{"source"}, nil)
+	descLastApplied = prometheus.NewDesc("deckard_source_last_applied_timestamp", "Unix time of the last inventory applied per source, including additions retained during a guarded shrink.", []string{"source"}, nil)
+	descShrinkGuard = prometheus.NewDesc("deckard_source_shrink_guard_active", "One when the latest source attempt applied inventory and held retirements for review.", []string{"source"}, nil)
 )
 
 // Collector emits store-backed gauges, refreshing at most once per ttl.
@@ -300,6 +302,8 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- descAssets
 	ch <- descOpen
 	ch <- descLastOK
+	ch <- descLastApplied
+	ch <- descShrinkGuard
 	ch <- descSyncWarning
 	ch <- descCleanScan
 }
@@ -365,9 +369,16 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 			warning = 1
 		}
 		ch <- prometheus.MustNewConstMetric(descSyncWarning, g, warning, s.Source)
-		if s.LastOK.IsZero() {
-			continue
+		var guarded float64
+		if s.ShrinkGuardActive {
+			guarded = 1
 		}
-		ch <- prometheus.MustNewConstMetric(descLastOK, g, float64(s.LastOK.Unix()), s.Source)
+		ch <- prometheus.MustNewConstMetric(descShrinkGuard, g, guarded, s.Source)
+		if !s.LastApplied.IsZero() {
+			ch <- prometheus.MustNewConstMetric(descLastApplied, g, float64(s.LastApplied.Unix()), s.Source)
+		}
+		if !s.LastOK.IsZero() {
+			ch <- prometheus.MustNewConstMetric(descLastOK, g, float64(s.LastOK.Unix()), s.Source)
+		}
 	}
 }
