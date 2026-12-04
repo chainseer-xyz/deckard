@@ -48,13 +48,13 @@ class TrivySecurityTests(unittest.TestCase):
             ["docker", "run", "--rm", "--pull=never", "--network", "none", "--read-only",
              "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
              "--entrypoint", "/bin/sh", image, "-eu", "-c",
-             "id -u; id -g; apk --no-network list --installed git git-init-template libexpat brotli-libs libcurl; trivy --version"],
+             "id -u; id -g; apk --no-network list --installed; trivy --version"],
             check=True, capture_output=True, text=True, timeout=30,
         ).stdout.splitlines()
         self.assertEqual(output[:2], ["65532", "65532"])
         for package, floor in LIBRARY_FLOORS.items():
             with self.subTest(package=package):
-                installed = next(line for line in output if line.startswith(package + "-"))
+                installed = next(line for line in output if re.match(rf"{re.escape(package)}-[0-9]", line))
                 version = installed.split()[0].removeprefix(package + "-")
                 comparison = subprocess.run(
                     ["docker", "run", "--rm", "--pull=never", "--network", "none", "--read-only",
