@@ -49,7 +49,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 # unchanged Dockerfile fail as soon as ProjectDiscovery publishes a new tag.
 # Validation uses the BUILD-platform binary so multi-architecture release builds
 # never try to execute the TARGET-platform binary in this stage.
-FROM --platform=$BUILDPLATFORM alpine:3.24 AS nuclei-templates
+FROM --platform=$BUILDPLATFORM alpine:3.25 AS nuclei-templates
 ARG NUCLEI_TEMPLATES_VERSION=v10.4.9
 ARG NUCLEI_TEMPLATES_SHA256=d7cd989935f9a84943cba8a193f567db37626dbf4e526ff57ba5b1f24badd5d6
 COPY --from=nuclei /out/nuclei-host /usr/local/bin/nuclei
@@ -72,7 +72,7 @@ RUN HOME=/out/home XDG_CONFIG_HOME=/out/home/config NUCLEI_CONFIG_DIR=/out/home/
 
 # An empty state directory for the nuclei template updater. distroless has no
 # shell, so the directory is prepared here and copied with its ownership.
-FROM --platform=$BUILDPLATFORM alpine:3.24 AS state
+FROM --platform=$BUILDPLATFORM alpine:3.25 AS state
 RUN mkdir -p /state/var/lib/deckard/nuclei-templates
 
 # slim: deckard only (no nuclei; set nuclei.enabled=false). Build with --target slim.
