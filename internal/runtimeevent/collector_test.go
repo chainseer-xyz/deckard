@@ -3,6 +3,7 @@ package runtimeevent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -106,12 +107,16 @@ func TestCollectReplaysTruncatedTailWithoutSkippingOrRecounting(t *testing.T) {
 	for _, tc := range []struct {
 		name, initial, replay, wantError string
 		requests                         int32
+		status                           int
+		podLimit                         int64
 	}{
-		{"recover", truncated, prefix + second + "\n", "", 2},
-		{"rotated prefix", truncated, second + "\n" + nativeEvent + "\n", "changed its prefix", 2},
-		{"changed tail", truncated, prefix + strings.ReplaceAll(second, "process-1", "process-2") + "\n", "changed its partial record", 2},
-		{"still truncated", truncated, truncated, "not valid JSON", 2},
-		{"terminated corruption", truncated + "\n", "", "not valid JSON", 1},
+		{"recover", truncated, prefix + second + "\n", "", 2, 0, 0},
+		{"rotated prefix", truncated, second + "\n" + nativeEvent + "\n", "changed its prefix", 2, 0, 0},
+		{"changed tail", truncated, prefix + strings.ReplaceAll(second, "process-1", "process-2") + "\n", "changed its partial record", 2, 0, 0},
+		{"replay request denied", truncated, "", "replay request failed", 2, http.StatusForbidden, 0},
+		{"replayed prefix exceeds cumulative budget", truncated, prefix + second + "\n", "lost its prefix", 2, 0, int64(len(truncated) + len(prefix) - 1)},
+		{"still truncated", truncated, truncated, "not valid JSON", 2, 0, 0},
+		{"terminated corruption", truncated + "\n", "", "not valid JSON", 1, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var attempts atomic.Int32
@@ -129,11 +134,17 @@ func TestCollectReplaysTruncatedTailWithoutSkippingOrRecounting(t *testing.T) {
 				}
 				body := tc.initial
 				if attempts.Add(1) > 1 {
+					if tc.status != 0 {
+						http.Error(w, "SECRET replay response", tc.status)
+						return
+					}
 					body = tc.replay
 				}
 				_, _ = w.Write([]byte(body))
 			})
-			collector, err := New(client, validSettings(), WithClock(func() time.Time { return end }))
+			settings := validSettings()
+			settings.MaxPodBytes = tc.podLimit
+			collector, err := New(client, settings, WithClock(func() time.Time { return end }))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -142,8 +153,11 @@ func TestCollectReplaysTruncatedTailWithoutSkippingOrRecounting(t *testing.T) {
 				t.Fatalf("log requests = %d, want %d", attempts.Load(), tc.requests)
 			}
 			if tc.wantError != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantError) || len(report.Findings) != 0 {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || strings.Contains(err.Error(), "SECRET") || len(report.Findings) != 0 {
 					t.Fatalf("expected failed batch with %q, got %v", tc.wantError, err)
+				}
+				if tc.podLimit != 0 && !errors.Is(err, errPodLogLimit) {
+					t.Fatalf("expected cumulative per-pod budget failure, got %v", err)
 				}
 				return
 			}

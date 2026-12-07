@@ -111,10 +111,11 @@ func (a *Accumulator) addStream(ctx context.Context, reader io.Reader, source st
 				a.mu.Unlock()
 				// Keep only the partial record. Its contents never enter diagnostics.
 				tail := bytes.Clone(fragment)
-				replay, err := reopen()
+				reopened, err := reopen()
 				if err != nil {
 					return a.RejectFrom(source, "tetragon truncated tail replay request failed", err)
 				}
+				replay := replayReader{reopened}
 				replayedPrefix := sha256.New()
 				if _, err := io.CopyN(replayedPrefix, replay, committed); err != nil {
 					return a.RejectFrom(source, "tetragon truncated tail replay lost its prefix", err)
@@ -147,6 +148,18 @@ func (a *Accumulator) addStream(ctx context.Context, reader io.Reader, source st
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.err
+}
+
+// A failed read invalidates replay even when its bytes fill the requested
+// buffer. CopyN and ReadFull would otherwise discard the accompanying error.
+type replayReader struct{ io.Reader }
+
+func (r replayReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if err != nil && err != io.EOF {
+		return 0, err
+	}
+	return n, err
 }
 
 func incompleteJSONObject(raw []byte) bool {
