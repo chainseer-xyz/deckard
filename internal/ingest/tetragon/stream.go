@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,11 +27,12 @@ const MaxEventBytes = 1 << 20
 // Its memory holds only one bounded record per reader and bounded incident/dedup
 // state. Call Findings after all AddStream calls have returned successfully.
 type Accumulator struct {
-	mu      sync.Mutex // protects all batch state, including the sticky error
-	options ingest.ParseOptions
-	groups  map[string]*incidentGroup
-	events  int
-	err     error
+	mu            sync.Mutex // protects all batch state, including the sticky error
+	options       ingest.ParseOptions
+	groups        map[string]*incidentGroup
+	events        int
+	parseFailures int
+	err           error
 }
 
 func NewAccumulator(options ingest.ParseOptions) (*Accumulator, error) {
@@ -48,15 +51,42 @@ func (a *Accumulator) AddStream(ctx context.Context, reader io.Reader) error {
 // AddStreamFrom attributes the first batch failure to bounded sensor metadata.
 // source must contain metadata only, never event data or provider responses.
 func (a *Accumulator) AddStreamFrom(ctx context.Context, reader io.Reader, source string) error {
+	return a.addStream(ctx, reader, source, recordPosition{}, nil)
+}
+
+// AddStreamWithReplay permits one retry of an incomplete JSON object at EOF.
+// reopen must reopen the same log window. The reader and replay share budgets
+// in the caller. No accepted record is parsed again.
+func (a *Accumulator) AddStreamWithReplay(ctx context.Context, reader io.Reader, source string, reopen func() (io.Reader, error)) error {
+	return a.addStream(ctx, reader, source, recordPosition{}, reopen)
+}
+
+func (a *Accumulator) ParseFailures() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.parseFailures
+}
+
+func (a *Accumulator) addStream(ctx context.Context, reader io.Reader, source string, position recordPosition, reopen func() (io.Reader, error)) error {
 	if err := a.preflight(ctx, reader, source); err != nil {
 		return err
 	}
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 32<<10), MaxEventBytes+2)
-	var position recordPosition
+	prefix := sha256.New()
+	var committed int64
+	var fragment []byte
 	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
 		advance, token, err := bufio.ScanLines(data, atEOF)
 		position.newline = advance > 0 && data[advance-1] == '\n'
+		if reopen != nil && advance > 0 {
+			if position.newline {
+				prefix.Write(data[:advance])
+				committed += int64(advance)
+			} else {
+				fragment = data[:advance]
+			}
+		}
 		return advance, token, err
 	})
 	for scanner.Scan() {
@@ -75,6 +105,35 @@ func (a *Accumulator) AddStreamFrom(ctx context.Context, reader io.Reader, sourc
 		raw := bytes.Trim(scanner.Bytes(), " \t\r") // Only JSON whitespace; not form feeds or Unicode spaces.
 		if len(raw) != 0 {
 			position.record++
+			if reopen != nil && !position.newline && incompleteJSONObject(raw) {
+				a.mu.Lock()
+				a.parseFailures++
+				a.mu.Unlock()
+				// Keep only the partial record. Its contents never enter diagnostics.
+				tail := bytes.Clone(fragment)
+				reopened, err := reopen()
+				if err != nil {
+					return a.RejectFrom(source, "tetragon truncated tail replay request failed", err)
+				}
+				replay := replayReader{reopened}
+				replayedPrefix := sha256.New()
+				if _, err := io.CopyN(replayedPrefix, replay, committed); err != nil {
+					return a.RejectFrom(source, "tetragon truncated tail replay lost its prefix", err)
+				}
+				if !bytes.Equal(prefix.Sum(nil), replayedPrefix.Sum(nil)) {
+					return a.failFrom(source, errors.New("tetragon truncated tail replay changed its prefix"))
+				}
+				replayedTail := make([]byte, len(tail))
+				if _, err := io.ReadFull(replay, replayedTail); err != nil {
+					return a.RejectFrom(source, "tetragon truncated tail replay lost its partial record", err)
+				}
+				if !bytes.Equal(tail, replayedTail) {
+					return a.failFrom(source, errors.New("tetragon truncated tail replay changed its partial record"))
+				}
+				position.line--
+				position.record--
+				return a.addStream(ctx, io.MultiReader(bytes.NewReader(tail), replay), source, position, nil)
+			}
 			if err := a.addFrom(raw, source, position); err != nil {
 				return err
 			}
@@ -89,6 +148,26 @@ func (a *Accumulator) AddStreamFrom(ctx context.Context, reader io.Reader, sourc
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.err
+}
+
+// A failed read invalidates replay even when its bytes fill the requested
+// buffer. CopyN and ReadFull would otherwise discard the accompanying error.
+type replayReader struct{ io.Reader }
+
+func (r replayReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if err != nil && err != io.EOF {
+		return 0, err
+	}
+	return n, err
+}
+
+func incompleteJSONObject(raw []byte) bool {
+	if len(raw) == 0 || raw[0] != '{' {
+		return false
+	}
+	var object json.RawMessage
+	return errors.Is(json.NewDecoder(bytes.NewReader(raw)).Decode(&object), io.ErrUnexpectedEOF)
 }
 
 // Preserve machine-readable causes without echoing provider response bodies or
@@ -234,6 +313,7 @@ func (a *Accumulator) addFrom(raw []byte, source string, position recordPosition
 	if err != nil {
 		var malformed *malformedRecordError
 		if errors.As(err, &malformed) {
+			a.parseFailures++
 			malformed.position = position
 		}
 		return a.rejectLocked(source, fmt.Sprintf("tetragon event %d: %s", a.events, err), err)

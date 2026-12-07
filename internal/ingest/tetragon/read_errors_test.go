@@ -153,3 +153,28 @@ func TestAccumulatorDataAndEOFRemainsSuccessful(t *testing.T) {
 		t.Fatal("ordinary EOF discarded a valid incident")
 	}
 }
+
+func TestReplayBoundaryReadFailure(t *testing.T) {
+	transportErr := errors.New("SECRET replay transport detail")
+	prefix := policyEvent + "\n"
+	tail := policyEvent[:len(policyEvent)/2]
+	for _, tc := range []struct {
+		name   string
+		chunks []erroredReadChunk
+	}{
+		{"prefix", []erroredReadChunk{{data: prefix, err: transportErr}, {data: policyEvent + "\n"}}},
+		{"partial record", []erroredReadChunk{{data: prefix}, {data: tail, err: transportErr}, {data: policyEvent[len(tail):] + "\n"}}},
+		{"replay suffix", []erroredReadChunk{{data: prefix}, {data: tail}, {data: policyEvent[len(tail):] + "\n", err: transportErr}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			accumulator, err := NewAccumulator(ingest.ParseOptions{Scope: "k8s:uid:cluster-123"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = accumulator.AddStreamWithReplay(context.Background(), strings.NewReader(prefix+tail), "sensor", func() (io.Reader, error) {
+				return &erroredChunkReader{chunks: tc.chunks}, nil
+			})
+			assertStickyReadFailure(t, accumulator, err, transportErr)
+		})
+	}
+}
