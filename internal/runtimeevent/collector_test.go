@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -94,5 +95,61 @@ func TestCollectReturnsSanitizedIncompleteBatchFromNamespaceLogs(t *testing.T) {
 	}
 	if problems := ingest.Validate(&report, ingest.Options{Now: end}); len(problems) != 0 {
 		t.Fatalf("invalid envelope: %+v", problems)
+	}
+}
+
+func TestCollectReplaysTruncatedTailWithoutSkippingOrRecounting(t *testing.T) {
+	end := time.Date(2026, 10, 14, 12, 5, 0, 0, time.UTC)
+	second := strings.ReplaceAll(nativeEvent, "12:04:00Z", "12:04:30Z")
+	prefix := nativeEvent + "\n"
+	truncated := prefix + second[:len(second)-5]
+	for _, tc := range []struct {
+		name, initial, replay, wantError string
+		requests                         int32
+	}{
+		{"recover", truncated, prefix + second + "\n", "", 2},
+		{"rotated prefix", truncated, second + "\n" + nativeEvent + "\n", "changed its prefix", 2},
+		{"changed tail", truncated, prefix + strings.ReplaceAll(second, "process-1", "process-2") + "\n", "changed its partial record", 2},
+		{"still truncated", truncated, truncated, "not valid JSON", 2},
+		{"terminated corruption", truncated + "\n", "", "not valid JSON", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var attempts atomic.Int32
+			client := fixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/namespaces/tetragon/pods" {
+					writePods(w, sensorPod("sensor-a"))
+					return
+				}
+				if r.URL.Path != "/api/v1/namespaces/tetragon/pods/sensor-a/log" {
+					http.NotFound(w, r)
+					return
+				}
+				if r.URL.Query().Get("sinceTime") != "2026-10-14T11:59:00Z" {
+					t.Error("replay changed the requested time window")
+				}
+				body := tc.initial
+				if attempts.Add(1) > 1 {
+					body = tc.replay
+				}
+				_, _ = w.Write([]byte(body))
+			})
+			collector, err := New(client, validSettings(), WithClock(func() time.Time { return end }))
+			if err != nil {
+				t.Fatal(err)
+			}
+			report, err := collector.Collect(context.Background())
+			if attempts.Load() != tc.requests {
+				t.Fatalf("log requests = %d, want %d", attempts.Load(), tc.requests)
+			}
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || len(report.Findings) != 0 {
+					t.Fatalf("expected failed batch with %q, got %v", tc.wantError, err)
+				}
+				return
+			}
+			if err != nil || report.Complete || len(report.Findings) != 1 || report.Findings[0].Evidence["runtime_batch_count"] != int64(2) {
+				t.Fatalf("expected two events in one incomplete report, got %v, %v", report, err)
+			}
+		})
 	}
 }

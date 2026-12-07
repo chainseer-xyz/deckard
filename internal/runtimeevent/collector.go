@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"sort"
 	"sync/atomic"
@@ -49,6 +50,11 @@ func (c *Collector) Collect(ctx context.Context) (ingest.Request, error) {
 	if err != nil {
 		return ingest.Request{}, err
 	}
+	defer func() {
+		if failures := accumulator.ParseFailures(); failures > 0 {
+			slog.Warn("Tetragon export JSON parse failures", "tetragon_parse_failures", failures)
+		}
+	}()
 	err = c.fetchLogs(ctx, pods, &since, accumulator)
 	if err != nil {
 		return ingest.Request{}, err
@@ -148,14 +154,29 @@ func (c *Collector) fetchLogs(ctx context.Context, pods []corev1.Pod, since *met
 
 func (c *Collector) readLog(ctx context.Context, pod string, since *metav1.Time, total *atomic.Int64, accumulator *tetragon.Accumulator) error {
 	source := fmt.Sprintf("namespace=%s pod=%s container=%s", c.settings.Namespace, pod, c.settings.Container)
-	stream, err := c.client.CoreV1().Pods(c.settings.Namespace).GetLogs(pod, &corev1.PodLogOptions{Container: c.settings.Container, SinceTime: since}).Stream(ctx)
+	open := func() (io.ReadCloser, error) {
+		return c.client.CoreV1().Pods(c.settings.Namespace).GetLogs(pod, &corev1.PodLogOptions{
+			Container: c.settings.Container, SinceTime: since,
+		}).Stream(ctx)
+	}
+	stream, err := open()
 	if err != nil {
 		failure := requestError(ctx, "tetragon pod log request failed", err)
 		return accumulator.RejectFrom(source, failure.Error(), failure)
 	}
 	defer func() { _ = stream.Close() }()
 	reader := &budgetReader{Reader: stream, total: total, limit: c.settings.MaxTotalBytes, podLimit: c.settings.MaxPodBytes}
-	return accumulator.AddStreamFrom(ctx, reader, source)
+	return accumulator.AddStreamWithReplay(ctx, reader, source, func() (io.Reader, error) {
+		_ = stream.Close()
+		replay, err := open()
+		if err != nil {
+			return nil, requestError(ctx, "tetragon pod log replay request failed", err)
+		}
+		stream = replay
+		reader.Reader = replay
+		return reader, nil
+	})
+
 }
 
 type logLimitError string

@@ -161,7 +161,12 @@ include trimmed record `bytes`, a one-based JSON syntax `offset` (`0` when
 unavailable), fixed first/last byte classes and whether a newline ended the record.
 They retain no input excerpts, keys, commands, environment or payload hashes.
 An endpoint class or missing final newline does not prove rotation or truncation.
-A malformed record still rejects every sensor's findings in that collection.
+When an incomplete JSON object ends a stream without a newline, the collector
+reopens that sensor's original time window once. It verifies the prefix and the
+partial record before resuming at the last accepted offset. Replay uses the same
+byte and time budgets. A changed prefix, an unrecovered fragment, or a malformed
+newline-terminated record fails the collection. The collector reports a
+`tetragon_parse_failures` count in its job log without emitting record contents.
 Capture diagnostics promptly: [Kubernetes log reads](https://kubernetes.io/docs/concepts/cluster-administration/logging/#log-rotation)
 expose only the latest rotated container log file. A requested lookback may no
 longer be available.
