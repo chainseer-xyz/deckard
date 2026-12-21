@@ -2,8 +2,8 @@
 ARG DECKARD_IMAGE
 FROM ${DECKARD_IMAGE} AS deckard
 
-# Rebuild the exact release with the compression security fix published after it.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS scanner
+# Rebuild the exact release with the compression and HTTP security fixes.
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS scanner
 ARG TARGETOS
 ARG TARGETARCH
 SHELL ["/bin/ash", "-eo", "pipefail", "-c"]
@@ -12,7 +12,7 @@ WORKDIR /src
 RUN git clone --depth 1 --branch v0.76.2 https://github.com/aquasecurity/trivy.git . \
  && test "$(git rev-parse HEAD)" = 3f6334d223b52188324af3b9923b4249cd206652
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
-    go get github.com/klauspost/compress@v1.20.2 \
+    go get github.com/klauspost/compress@v1.20.2 golang.org/x/net@v0.64.0 \
  && go mod tidy \
  && go mod verify \
  && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -mod=readonly -trimpath \
