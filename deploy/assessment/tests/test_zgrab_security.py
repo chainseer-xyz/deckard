@@ -1,6 +1,7 @@
 """Verify the downstream ZGrab2 module lock and actual image build metadata."""
 
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -40,6 +41,9 @@ class ZGrabSecurityTests(unittest.TestCase):
                     capture_output=True,
                     text=True,
                 ).stdout
+            compiler = re.search(r": go(\d+)\.(\d+)\.(\d+)$", metadata.splitlines()[0])
+            self.assertIsNotNone(compiler, "expected a stable Go compiler version")
+            self.assertGreaterEqual(tuple(map(int, compiler.groups())), (1, 27, 5))
             modules = {
                 fields[1]: fields[2]
                 for line in metadata.splitlines()

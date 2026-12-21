@@ -85,7 +85,11 @@ class TrivySecurityTests(unittest.TestCase):
                 metadata = subprocess.run(["go", "version", "-m", binary], check=True, capture_output=True, text=True, timeout=30).stdout
             require_fixed_compiler(metadata)
             versions = dict(re.findall(r"\n\s*dep\s+(\S+)\s+(v[0-9.]+)\s", metadata))
-            for module, floor in (("github.com/klauspost/compress", (1, 20, 2)), ("github.com/go-jose/go-jose/v4", (4, 1, 6))):
+            for module, floor in (
+                ("github.com/klauspost/compress", (1, 20, 2)),
+                ("github.com/go-jose/go-jose/v4", (4, 1, 6)),
+                ("golang.org/x/net", (0, 64, 0)),
+            ):
                 with self.subTest(module=module):
                     self.assertGreaterEqual(tuple(int(part) for part in versions[module][1:].split(".")), floor)
         finally:
