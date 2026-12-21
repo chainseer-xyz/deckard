@@ -72,7 +72,7 @@ func collectLargeTelemetryWindow(t *testing.T, count, records int) {
 }
 
 func TestLateInvalidNativeRecordCancelsSiblingAndDiscardsPrefix(t *testing.T) {
-	for _, invalid := range []string{`{"process_kprobe":SECRET`, `{"process_throttle":{"type":"THROTTLE_START"}}`, `{"rate_limit_info":{"number_of_dropped_process_events":"1"}}`} {
+	for _, invalid := range []string{`["SECRET-not-an-event"]`, `{"process_throttle":{"type":"THROTTLE_START"}}`, `{"rate_limit_info":{"number_of_dropped_process_events":"1"}}`} {
 		t.Run(invalid[:20], func(t *testing.T) {
 			started, stopped := make(chan struct{}), make(chan struct{})
 			client := fixtureClient(t, func(w http.ResponseWriter, r *http.Request) {

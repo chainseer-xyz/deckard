@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -30,6 +31,36 @@ type Accumulator struct {
 	groups  map[string]*incidentGroup
 	events  int
 	err     error
+	skipped *SkippedLines
+}
+
+// SkippedLines counts invalid JSON lines across sensors and identifies the first
+// one without retaining event data. Offset is relative to the trimmed line.
+type SkippedLines struct {
+	Count  int
+	Source string
+	Line   int
+	Offset int64
+}
+
+// NewSensorAccumulator tolerates JSON syntax errors only in live sensor logs.
+// Direct imports keep NewAccumulator's strict parsing.
+func NewSensorAccumulator(options ingest.ParseOptions) (*Accumulator, error) {
+	a, err := NewAccumulator(options)
+	if err != nil {
+		return nil, err
+	}
+	a.skipped = &SkippedLines{}
+	return a, nil
+}
+
+func (a *Accumulator) SkippedLines() SkippedLines {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.skipped == nil {
+		return SkippedLines{}
+	}
+	return *a.skipped
 }
 
 func NewAccumulator(options ingest.ParseOptions) (*Accumulator, error) {
@@ -235,6 +266,16 @@ func (a *Accumulator) addFrom(raw []byte, source string, position recordPosition
 		var malformed *malformedRecordError
 		if errors.As(err, &malformed) {
 			malformed.position = position
+			var syntax *json.SyntaxError
+			if a.skipped != nil && errors.As(malformed, &syntax) {
+				a.skipped.Count++
+				if a.skipped.Count == 1 {
+					a.skipped.Source = source
+					a.skipped.Line = position.line
+					a.skipped.Offset = syntax.Offset
+				}
+				return nil
+			}
 		}
 		return a.rejectLocked(source, fmt.Sprintf("tetragon event %d: %s", a.events, err), err)
 	}

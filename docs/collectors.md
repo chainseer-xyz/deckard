@@ -147,21 +147,20 @@ BBOT is separately licensed `AGPL-3.0`; Deckard does not bundle its source.
 
 Reuse an existing Tetragon sensor's `export-stdout` container. Deckard does not
 install another privileged sensor. The collector lists sensor Pods and reads a
-bounded `6m` log window every `5m`. All selected Pods must be readable; truncation,
+bounded `6m` log window every `5m`. All selected Pods must be readable; transport truncation,
 reported event drops, oversized output or a failed read fails the whole collection.
 Raw input is bounded to `32 MiB` per sensor and `256 MiB` across the collection.
 Streaming discards each raw record after parsing; the normalized report remains
 limited to `10 MiB`. Byte limits and transport failures remain explicit failures,
 not malformed-JSON warnings or successful prefix uploads.
 
-Malformed JSON diagnostics name the first failing sensor and its `stream_line`
-and `stream_record`. Lines count blank lines; records count only nonempty lines.
-The batch's event number can vary with concurrent sensor ordering. Diagnostics
-include trimmed record `bytes`, a one-based JSON syntax `offset` (`0` when
-unavailable), fixed first/last byte classes and whether a newline ended the record.
-They retain no input excerpts, keys, commands, environment or payload hashes.
-An endpoint class or missing final newline does not prove rotation or truncation.
-A malformed record still rejects every sensor's findings in that collection.
+The collector skips lines with JSON syntax errors, including a partial last
+record at clean EOF. One warning per collection gives the total skipped count
+and the first affected sensor, line number and one-based byte offset within
+the trimmed record. It never logs event contents. Skipped lines still count
+against event and byte limits. Reports always remain incomplete. Valid JSON
+with an invalid event structure still fails the collection, and direct imports
+remain strict.
 Capture diagnostics promptly: [Kubernetes log reads](https://kubernetes.io/docs/concepts/cluster-administration/logging/#log-rotation)
 expose only the latest rotated container log file. A requested lookback may no
 longer be available.
