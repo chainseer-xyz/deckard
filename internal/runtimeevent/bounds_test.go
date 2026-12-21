@@ -42,7 +42,7 @@ func TestNewRejectsUnboundedOrAmbiguousConfiguration(t *testing.T) {
 }
 
 func TestCollectionFailureReturnsNoAcceptedEnvelope(t *testing.T) {
-	for _, failure := range []string{"list denied", "no pods", "wrong container", "too many pods", "pod denied", "truncated JSON", "truncated transport", "per-pod bound", "aggregate bound", "future events"} {
+	for _, failure := range []string{"list denied", "no pods", "wrong container", "too many pods", "pod denied", "non-object JSON", "truncated transport", "per-pod bound", "aggregate bound", "future events"} {
 		t.Run(failure, func(t *testing.T) {
 			client := fixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, "/pods") {
@@ -73,8 +73,8 @@ func TestCollectionFailureReturnsNoAcceptedEnvelope(t *testing.T) {
 					case "pod denied":
 						http.Error(w, "SECRET", http.StatusForbidden)
 						return
-					case "truncated JSON":
-						body = `{"process_kprobe":`
+					case "non-object JSON":
+						body = `null`
 					case "truncated transport":
 						w.Header().Set("Content-Length", "99999")
 					case "future events":

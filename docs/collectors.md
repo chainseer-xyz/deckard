@@ -147,21 +147,23 @@ BBOT is separately licensed `AGPL-3.0`; Deckard does not bundle its source.
 
 Reuse an existing Tetragon sensor's `export-stdout` container. Deckard does not
 install another privileged sensor. The collector lists sensor Pods and reads a
-bounded `6m` log window every `5m`. All selected Pods must be readable; truncation,
-reported event drops, oversized output or a failed read fails the whole collection.
-Raw input is bounded to `32 MiB` per sensor and `256 MiB` across the collection.
-Streaming discards each raw record after parsing; the normalized report remains
-limited to `10 MiB`. Byte limits and transport failures remain explicit failures,
-not malformed-JSON warnings or successful prefix uploads.
+bounded `6m` log window every `5m`. All selected Pods must be readable. A
+failed read, unexpected transport EOF, reported drops or throttling, or a
+valid JSON value with an invalid event structure rejects the whole collection.
+Direct imports remain strict.
 
-Malformed JSON diagnostics name the first failing sensor and its `stream_line`
-and `stream_record`. Lines count blank lines; records count only nonempty lines.
-The batch's event number can vary with concurrent sensor ordering. Diagnostics
-include trimmed record `bytes`, a one-based JSON syntax `offset` (`0` when
-unavailable), fixed first/last byte classes and whether a newline ended the record.
-They retain no input excerpts, keys, commands, environment or payload hashes.
-An endpoint class or missing final newline does not prove rotation or truncation.
-A malformed record still rejects every sensor's findings in that collection.
+The live collector skips lines with JSON syntax errors, including a partial
+last record at clean EOF. If it skips any lines, it emits one warning with
+the total `count` and the first affected `source` (namespace, Pod and container).
+The one-based stream `line` includes blank lines. The one-based byte `offset`
+starts at the first byte of the trimmed record. The warning omits event content.
+
+Skipped lines count toward the event and byte limits. Exceeding any record,
+event, finding or byte limit fails the collection. Raw input is bounded to
+`32 MiB` per sensor and `256 MiB` across the collection. The collector discards
+each raw record after parsing and limits the normalized report to `10 MiB`.
+Reports always set `Complete=false`. Empty batches never resolve runtime findings.
+
 Capture diagnostics promptly: [Kubernetes log reads](https://kubernetes.io/docs/concepts/cluster-administration/logging/#log-rotation)
 expose only the latest rotated container log file. A requested lookback may no
 longer be available.
