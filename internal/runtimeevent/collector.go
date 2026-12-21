@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"sort"
 	"sync/atomic"
@@ -28,7 +29,7 @@ type Collector struct {
 	now      func() time.Time
 }
 
-// Collect accepts only an all-successful, bounded event batch. It does not
+// Collect requires successful reads but skips syntactically invalid JSON. It does not
 // assert runtime coverage: new pods, rotation, restart and outage gaps may exist.
 func (c *Collector) Collect(ctx context.Context) (ingest.Request, error) {
 	if c == nil || c.client == nil {
@@ -45,11 +46,15 @@ func (c *Collector) Collect(ctx context.Context) (ingest.Request, error) {
 	if err != nil {
 		return ingest.Request{}, err
 	}
-	accumulator, err := tetragon.NewAccumulator(ingest.ParseOptions{Scope: c.settings.ClusterScope})
+	accumulator, err := tetragon.NewSensorAccumulator(ingest.ParseOptions{Scope: c.settings.ClusterScope})
 	if err != nil {
 		return ingest.Request{}, err
 	}
 	err = c.fetchLogs(ctx, pods, &since, accumulator)
+	if skipped := accumulator.SkippedLines(); skipped.Count > 0 {
+		slog.Warn("skipped invalid Tetragon JSON lines", "count", skipped.Count,
+			"source", skipped.Source, "line", skipped.Line, "offset", skipped.Offset)
+	}
 	if err != nil {
 		return ingest.Request{}, err
 	}

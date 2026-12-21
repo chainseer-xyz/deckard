@@ -1,18 +1,17 @@
 package runtimeevent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/chainseer-xyz/deckard/internal/ingest/tetragon"
 )
 
-func TestMalformedSensorReportsItsRecordAndDiscardsOtherSensorFindings(t *testing.T) {
+func TestCollectSkipsTruncatedJSONAndWarnsOnce(t *testing.T) {
 	client := fixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/namespaces/tetragon/pods":
@@ -20,30 +19,43 @@ func TestMalformedSensorReportsItsRecordAndDiscardsOtherSensorFindings(t *testin
 		case "/api/v1/namespaces/tetragon/pods/sensor-a/log":
 			_, _ = w.Write([]byte(nativeEvent + "\n"))
 		case "/api/v1/namespaces/tetragon/pods/sensor-b/log":
-			_, _ = w.Write([]byte("\n{\"SECRET\":\n"))
+			_, _ = w.Write([]byte("\n  {\"SECRET\":\r\n" + nativeEvent + "\n{\"SECRET\":"))
 		default:
 			t.Error("unexpected Kubernetes request")
 			http.NotFound(w, r)
 		}
 	})
-	settings := validSettings()
-	settings.Concurrency = 1 // Finish sensor-a before the malformed sensor starts.
-	collector, err := New(client, settings, WithClock(func() time.Time {
+	collector, err := New(client, validSettings(), WithClock(func() time.Time {
 		return time.Date(2026, 10, 14, 12, 5, 0, 0, time.UTC)
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
+
 	report, err := collector.Collect(context.Background())
-	var source *tetragon.SourceError
-	var syntax *json.SyntaxError
-	if !errors.As(err, &source) || source.Source != "namespace=tetragon pod=sensor-b container=export-stdout" || !errors.As(err, &syntax) || syntax.Offset != 10 {
-		t.Fatalf("collector lost the failing sensor or typed syntax position: %v", err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(err.Error(), "tetragon event 2:") || !strings.Contains(err.Error(), "bytes=10 offset=10 start=object_open end=other stream_line=2 stream_record=1 newline=true") || strings.Contains(err.Error(), "SECRET") {
-		t.Fatalf("collector lost redacted stream framing: %v", err)
+	if report.Complete || len(report.Findings) != 1 || report.Findings[0].Evidence["runtime_batch_count"] != int64(2) {
+		t.Fatal("expected both sensors' valid events in one incomplete report")
 	}
-	if report.Tool != "" || report.ObservedAt != nil || report.Findings != nil {
-		t.Fatal("malformed sensor permitted an upload of the other sensor's findings")
+	var warning struct {
+		Level, Source       string
+		Count, Line, Offset int
+	}
+	if err := json.Unmarshal(logs.Bytes(), &warning); err != nil {
+		t.Fatalf("expected one warning: %v", err)
+	}
+	if warning.Level != "WARN" || warning.Count != 2 || warning.Source != "namespace=tetragon pod=sensor-b container=export-stdout" || warning.Line != 2 || warning.Offset != 10 {
+		t.Fatal("incorrect skipped-line diagnostics")
+	}
+	for _, sensitive := range []string{"SECRET", "process_kprobe", "sensitive-file-write", "pod-123"} {
+		if strings.Contains(logs.String(), sensitive) {
+			t.Fatal("warning exposed event content")
+		}
 	}
 }
