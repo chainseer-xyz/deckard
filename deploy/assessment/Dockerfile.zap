@@ -14,6 +14,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends bash ca-certificates openjdk-17-jre-headless perl-base apt libapt-pkg6.0 \
     libpam-modules libpam-modules-bin libpam-runtime libpam0g \
  && apt-get install -y --no-install-recommends --only-upgrade libzstd1 zlib1g \
+    bsdutils libblkid1 libc-bin libc6 libmount1 libsmartcols1 libuuid1 login mount passwd util-linux util-linux-extra \
  && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' apt)" ge '2.6.2' \
  && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libpam-modules)" ge '1.5.2-6+deb12u3' \
  && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libzstd1)" ge '1.5.4+dfsg2-5+deb12u1' \
