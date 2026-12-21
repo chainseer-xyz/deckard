@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/chainseer-xyz/deckard/internal/ingest"
+	"github.com/chainseer-xyz/deckard/internal/ingest/brutjs"
 	"github.com/chainseer-xyz/deckard/internal/ingest/cyclonedx"
 	"github.com/chainseer-xyz/deckard/internal/ingest/falco"
 	"github.com/chainseer-xyz/deckard/internal/ingest/gitleaks"
@@ -43,6 +44,7 @@ const (
 
 // ingestParsers maps --format to a parser.
 var ingestParsers = map[string]ingest.Parser{
+	brutjs.Tool:     brutjs.Parse,
 	prowler.Tool:    prowler.Parse,
 	kubescape.Tool:  kubescape.Parse,
 	trufflehog.Tool: trufflehog.Parse,
@@ -161,6 +163,8 @@ func runIngest(args []string, stdout, stderr io.Writer) int {
 		return fail(ingestExitUsage, "--tool must match ^[a-z0-9][a-z0-9-]{1,31}$\n\n%s", usage)
 	case !ok && !artifactFormat:
 		return fail(ingestExitUsage, "unknown --format %q (known: %s)", f.format, strings.Join(names, ", "))
+	case (f.format == brutjs.Tool || f.tool == brutjs.Tool) && f.format != f.tool:
+		return fail(ingestExitUsage, "BrutJS imports require matching --format and --tool")
 	case (artifactFormat || artifactTool) && f.format != f.tool:
 		return fail(ingestExitUsage, "native artifact --format must match --tool to preserve producer reconciliation")
 	case (model.IsRuntimeTool(f.format) || model.IsRuntimeTool(f.tool)) && f.format != f.tool:
@@ -182,6 +186,10 @@ func runIngest(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	inputLimit := int64(maxIngestInput)
+	if f.format == brutjs.Tool {
+		inputLimit = ingest.MaxBodyBytes
+		f.incomplete = true
+	}
 	if artifactFormat {
 		inputLimit = min(trivy.MaxInputBytes, cyclonedx.MaxInputBytes)
 	}
