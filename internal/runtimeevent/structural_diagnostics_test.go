@@ -19,7 +19,8 @@ func TestCollectSkipsTruncatedJSONAndWarnsOnce(t *testing.T) {
 		case "/api/v1/namespaces/tetragon/pods/sensor-a/log":
 			_, _ = w.Write([]byte(nativeEvent + "\n"))
 		case "/api/v1/namespaces/tetragon/pods/sensor-b/log":
-			_, _ = w.Write([]byte("\n  {\"SECRET\":\r\n" + nativeEvent + "\n{\"SECRET\":"))
+			later := strings.ReplaceAll(nativeEvent, "12:04:00Z", "12:04:30Z")
+			_, _ = w.Write([]byte("\n  {\"SECRET\":\r\n" + later + "\n" + later + "\n{\"SECRET\":"))
 		default:
 			t.Error("unexpected Kubernetes request")
 			http.NotFound(w, r)
