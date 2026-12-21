@@ -218,6 +218,7 @@ deckard ingest --tool <name> --scope <scope> [--format <parser>] [--file <path> 
 | `prowler` | `--output-formats json-ocsf` (v4+) or `-M json` (v3); array or one object per line | `FAIL` results; PASS and MANUAL are skipped | check id + resource uid | Prowler's | resource ARN (account/region key if none) |
 | `kubescape` | `scan ... --format json` | failed controls per resource | control id + resource id | control severity or scoreFactor | `k8s://<cluster>/<resource id>` |
 | `trufflehog` | `--json` lines | every result | detector + file + line + commit + secret hash | verified high, else medium | repository URL, else the scope |
+| `brutjs` | Secrets CSV | unique matches, always incomplete | hash of detector, URL and value | medium (unverified) | app scope |
 | `gitleaks` | `--report-format json` | every leak | rule + file + line + commit + secret hash | medium (unverified) | repository from the link, else the scope |
 | `s3scanner` | `--json` lines | each public permission of an existing bucket | provider + bucket + permission | everyone write: critical, everyone read: high, ... | bucket ARN or `<provider>://<bucket>` |
 | `sarif` | SARIF 2.1.0 (Semgrep, CodeQL, Trivy, Checkov, tfsec, KICS, ...) | results of kind `fail`, not suppressed, not `absent` | rule + location + result fingerprint | `security-severity`, else level | repository from `versionControlProvenance`, else the scope |
@@ -225,6 +226,13 @@ deckard ingest --tool <name> --scope <scope> [--format <parser>] [--file <path> 
 Every parser tags findings with the tool name and the underlying rule id. Parsers are
 pure (no network) and covered by golden-file and fuzz tests: any input either fails to
 parse or yields a valid request.
+
+Import a BrutJS **Secrets** CSV from an existing report with
+`deckard ingest --tool brutjs --scope app:storefront --dry-run < secrets.csv`.
+The CSV contains raw values. Keep it private and use a stable, nonsecret app scope.
+Deckard sends a fingerprint and the first CSV record number (header is record 1).
+It omits all raw columns. A filtered or empty export cannot resolve findings.
+HTML reports and endpoint lists are unsupported.
 
 **An empty or truncated output must not look like a clean run.** The prowler, gitleaks and
 SARIF parsers refuse empty input (those tools always write at least `[]` or a log). trufflehog

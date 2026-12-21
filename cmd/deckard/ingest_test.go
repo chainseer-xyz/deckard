@@ -333,3 +333,37 @@ func TestIngestAgainstTheRealAPI(t *testing.T) {
 		}
 	}
 }
+
+func TestBrutJSSecretsCSV(t *testing.T) {
+	const header = `"severity","type","url","value"` + "\n"
+	const row = `"high","PRIVATE-detector","https://example.invalid/PRIVATE","PRIVATE,quoted""value"`
+	old := stdin
+	t.Cleanup(func() { stdin = old })
+	runCSV := func(data string) (int, string, string) {
+		stdin = strings.NewReader(data)
+		return runI(t, "--tool", "brutjs", "--scope", "app:demo", "--dry-run", "-v")
+	}
+	code, out, errs := runCSV(header + row + "\n" + row)
+	if code != 0 || strings.Contains(out+errs, "PRIVATE") {
+		t.Fatal("failed to import or redact Secrets CSV")
+	}
+	req, err := ingest.Decode([]byte(out))
+	if err != nil || req.Complete || len(req.Findings) != 1 || req.Findings[0].Asset.Key != "app:demo" {
+		t.Fatal("expected one deduplicated match on the incomplete app report")
+	}
+	req.Complete = true
+	if len(ingest.Validate(req, ingest.Options{Now: time.Now()})) == 0 {
+		t.Fatal("API accepted a completeness claim")
+	}
+	code, out, _ = runCSV(header)
+	req, err = ingest.Decode([]byte(out))
+	if code != 0 || err != nil || req.Complete || len(req.Findings) != 0 {
+		t.Fatal("empty export must remain incomplete")
+	}
+	for _, bad := range []string{"endpoint\nPRIVATE", header + row + "\n\"PRIVATE"} {
+		code, out, errs = runCSV(bad)
+		if code != ingestExitUsage || out != "" || strings.Contains(errs, "PRIVATE") {
+			t.Fatal("invalid report leaked data or emitted a partial request")
+		}
+	}
+}

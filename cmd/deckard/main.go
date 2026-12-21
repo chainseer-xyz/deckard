@@ -37,7 +37,7 @@ Commands:
   scan [--no-update] run one scan pass and exit (refreshes nuclei templates and reference data first; --no-update skips)
   findings          print current findings (--min-severity, --status, --format table|json)
   ingest            post an external scanner's output (prowler, kubescape, trufflehog, gitleaks,
-                    s3scanner, sarif, trivy, cyclonedx, falco, tetragon) to a deckard API
+                    brutjs, s3scanner, sarif, trivy, cyclonedx, falco, tetragon) to a deckard API
                     (ingest prowler-app pulls the findings of a running Prowler App instead)
   discovery ingest  import native BBOT discovery into a configured remote-only source
   runtime collect   collect a bounded, incomplete Tetragon event window
