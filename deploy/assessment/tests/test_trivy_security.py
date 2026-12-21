@@ -22,9 +22,9 @@ def require_fixed_compiler(metadata):
         raise ValueError("actual binary must contain a stable Go compiler version")
     version = tuple(int(part) for part in match.groups())
     if version[:2] == (1, 26):
-        fixed = version >= (1, 26, 11)
+        fixed = version >= (1, 26, 12)
     else:
-        fixed = version >= (1, 27, 4)
+        fixed = version >= (1, 27, 5)
     if not fixed:
         raise ValueError("actual binary contains a vulnerable Go standard library")
 
@@ -66,9 +66,9 @@ class TrivySecurityTests(unittest.TestCase):
         self.assertIn("Version: 0.76.2", output)
 
     def test_compiler_contract_rejects_older_patch_lines(self):
-        for version in ("1.26.11", "1.27.4"):
+        for version in ("1.26.12", "1.27.5"):
             require_fixed_compiler("trivy: go" + version)
-        for version in ("1.26.8", "1.26.9", "1.26.10", "1.27.2", "1.27.3", "1.27.3rc1"):
+        for version in ("1.26.8", "1.26.9", "1.26.10", "1.26.11", "1.27.2", "1.27.3", "1.27.4", "1.27.3rc1"):
             with self.subTest(version=version), self.assertRaises(ValueError):
                 require_fixed_compiler("trivy: go" + version)
 
